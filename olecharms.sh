@@ -100,7 +100,7 @@ MANAGED_PLUGINS_FILE="$OLECHARMS_STATE_DIR/managed-plugins"
 # Shell history kept by olecharms (config shell_history), one file per shell
 HISTORY_DIR="$OLECHARMS_STATE_DIR/history"
 # Stamped into every generated script; `doctor` flags older ones.
-GENERATOR_VERSION=7
+GENERATOR_VERSION=8
 GENERATOR_STAMP="# olecharms-generator:"
 # Marks the plugin copies olecharms owns inside Windows' vimfiles\bundle
 WIN_MANAGED_STAMP=".olecharms-managed"
@@ -971,6 +971,27 @@ if [ "$_olecharms_zsh_extras" = on ] && [ -n "$_olecharms_tty" ]; then
             # History alone is thin when history is not saved: completions too
             ZSH_AUTOSUGGEST_STRATEGY=(history completion)
             . "$_olecharms_f"
+        fi
+        # Tab takes the grey suggestion when one shows and the cursor is at
+        # the end of the line; otherwise it does what it did before (fzf's
+        # ** completion, or zsh's). Shift-Tab still opens the completion menu.
+        # The name starts with _ so zsh-autosuggestions leaves the widget
+        # unwrapped: wrapped, the suggestion would be gone before it looks.
+        if type _zsh_autosuggest_start >/dev/null 2>&1; then
+            _olecharms_f=$(bindkey '^I'); _olecharms_f=${_olecharms_f##* }
+            case $_olecharms_f in
+                _olecharms_tab|autosuggest-accept) ;;
+                *)  _olecharms_tab_widget=$_olecharms_f
+                    _olecharms_tab() {
+                        if [ -n "$POSTDISPLAY" ] && [ "$CURSOR" -eq "${#BUFFER}" ]; then
+                            zle autosuggest-accept
+                        else
+                            zle "$_olecharms_tab_widget"
+                        fi
+                    }
+                    zle -N _olecharms_tab
+                    bindkey '^I' _olecharms_tab ;;
+            esac
         fi
         _olecharms_f="$_olecharms_zsh_plugins/zsh-syntax-highlighting/zsh-syntax-highlighting.zsh"
         if [ -f "$_olecharms_f" ] && [ -z "${ZSH_HIGHLIGHT_VERSION:-}" ]; then
@@ -5664,7 +5685,7 @@ config_zsh_extras() {
     echo "  Zsh extras, for new shells:"
     echo "    - fzf (bash and zsh): Ctrl-R searches your history, Ctrl-T inserts a file path,"
     echo "      Alt-C jumps into a folder; in aliaslast you can type to filter"
-    echo "    - zsh: grey suggestions as you type (→ accepts one) and colours: a command"
+    echo "    - zsh: grey suggestions as you type (Tab or → accepts one) and colours: a command"
     echo "      that does not exist turns red before you press Enter"
     echo ""
     if [ "$(config_get zsh_extras on)" = on ]; then

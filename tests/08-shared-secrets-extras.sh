@@ -155,11 +155,16 @@ echo "source '$L'" > "$SB/rc.bash"
 tz() { (cd "$H" && ZDOTDIR=$H script -qc "$1" /dev/null 2>/dev/null </dev/null) | tr -d '\r' | grep '|' | tail -n 1; }
 z=$(tz "zsh -ic 'source $SB/show-extras.sh'")
 chk "zsh: fzf, suggestions, colours ($z)"  test "$z" = 'zsh|history completion|yes'
+echo 'echo "tab|$(bindkey "^I")|$_olecharms_tab_widget"' > "$SB/show-tab.sh"
+z=$(tz "zsh -ic 'source $SB/show-tab.sh; source $L; source $SB/show-tab.sh'")
+chk "zsh: Tab accepts, else completes ($z)" test "$z" = 'tab|"^I" _olecharms_tab|expand-or-complete'
 b=$(tz "bash --rcfile $SB/rc.bash -ic 'source $SB/show-extras.sh'")
 chk "bash: fzf only ($b)"                  test "$b" = 'bash||'
 lib 'config_set zsh_extras off; install_shell_commands' >/dev/null
 z=$(tz "zsh -ic 'source $SB/show-extras.sh'")
 chk "extras off: nothing loaded ($z)"      test "$z" = '||'
+z=$(tz "zsh -ic 'source $SB/show-tab.sh'")
+chk "extras off: Tab as zsh has it ($z)"   test "$z" = 'tab|"^I" expand-or-complete|'
 lib 'config_set zsh_extras on; install_shell_commands' >/dev/null
 d=$($O doctor 2>&1 | sed 's/\x1b\[[0-9;]*m//g')
 chk "doctor: fzf ok"                       grep -q 'fzf 0.99: Ctrl-R history' <<< "$d"

@@ -1,0 +1,220 @@
+#!/usr/bin/env bash
+# ctlogs — find hostnames in Certificate Transparency logs by regex (ctlogs.dev)
+# Usage: ctlogs [-l] [-a] [-n PAGES] [-d DOMAIN] REGEX
+#        ctlogs --key | --usage
+#
+# ctlogs.dev has no regex search: it lists the hostnames under a domain
+# (/v1/hosts, 100 a page). So ctlogs takes the domain from the literal end of
+# the regex ('jira.*bbva\.es' → bbva.es), lists every hostname under it and
+# keeps those the regex matches (jq's test(): Oniguruma, like PCRE; case
+# ignored; not anchored, as in grep). -d names the domain when the regex does
+# not end in one.
+#
+# The API key is kept in ~/.config/ctlogs/api-key (mode 600); CTLOGS_API_KEY
+# wins when set (for instance with `olecharms secret set CTLOGS_API_KEY`).
+set -u
+
+API=${CTLOGS_API:-https://api.ctlogs.dev}
+DASHBOARD=https://account.ctlogs.dev/dashboard
+KEY_FILE=${XDG_CONFIG_HOME:-$HOME/.config}/ctlogs/api-key
+
+usage() {
+    cat <<EOF
+Usage: ctlogs [options] REGEX
+       ctlogs --key       save a new API key (asked, or read from stdin)
+       ctlogs --usage     your plan and the credits left
+
+Hostnames seen in Certificate Transparency logs that match REGEX, e.g.
+  ctlogs 'jira.*bbva\.es'      jira.bbva.es, jira.pre.bbva.es, *.jira.bbva.es ...
+  ctlogs '^(vpn|sso)\d*\.'  -d example.com
+
+Options:
+  -d DOMAIN  search under DOMAIN (default: the literal end of REGEX)
+  -l         long: certificates, first and last seen (tab-separated)
+  -a         all time since 2013 instead of the last 90 days (Pro Lite plan)
+  -n PAGES   stop after PAGES pages of 100 hostnames (default 20; 0 = all)
+             Each page costs one credit (free key: 100 an hour, 10,000 a month)
+
+The API key is kept in ${KEY_FILE/#$HOME/\~} (CTLOGS_API_KEY wins).
+Get one at $DASHBOARD
+EOF
+}
+
+die() { echo "ctlogs: $*" >&2; exit 1; }
+
+for c in curl jq; do
+    command -v "$c" >/dev/null 2>&1 || die "needs $c"
+done
+
+TMP=$(mktemp -d "${TMPDIR:-/tmp}/ctlogs.XXXXXX") || die "could not create a temporary folder"
+trap 'rm -rf "$TMP"' EXIT
+
+key_valid() { [[ "$1" =~ ^[A-Za-z0-9._~+/=-]{8,512}$ ]]; }
+
+# GET $1 (path) with the query pairs that follow (name=value, URL-encoded by
+# curl). The key goes to curl on stdin, never on its command line, where any
+# user could read it in ps. Sets HTTP (status code); the body is in $TMP/body.
+api_get() {
+    local path=$1 key=$2 a args=()
+    shift 2
+    for a in "$@"; do args+=(--data-urlencode "$a"); done
+    HTTP=$(printf 'header = "Authorization: Bearer %s"\n' "$key" |
+        curl -sS -G -K - --max-time 60 -o "$TMP/body" -D "$TMP/headers" \
+             -w '%{http_code}' -A ctlogs-cli "${args[@]}" "$API$path") || HTTP=000
+}
+
+api_error() { jq -r '.error // empty' "$TMP/body" 2>/dev/null; }
+
+# Explains a failed request and exits
+fail_http() {
+    local msg retry
+    msg=$(api_error)
+    case "$HTTP" in
+        000) die "could not reach $API" ;;
+        401) echo "ctlogs: the API key was refused${msg:+ ($msg)}." >&2
+             echo "  Get a new one at $DASHBOARD and save it with: ctlogs --key" >&2
+             exit 1 ;;
+        403) die "not allowed with this plan: ${msg:-forbidden}" ;;
+        422) die "too many certificates under that domain: ${msg:-try a longer domain with -d}" ;;
+        429) retry=$(tr -d '\r' < "$TMP/headers" | sed -n 's/^[Rr]etry-[Aa]fter:[[:space:]]*//p' | head -n 1)
+             die "rate limit reached${msg:+ ($msg)}${retry:+; try again in ${retry}s}" ;;
+        *)   die "HTTP $HTTP${msg:+: $msg}" ;;
+    esac
+}
+
+save_key() {
+    local key=$1
+    mkdir -p "${KEY_FILE%/*}" || die "could not create ${KEY_FILE%/*}"
+    ( umask 077; printf '%s\n' "$key" > "$KEY_FILE.tmp" ) && mv -f "$KEY_FILE.tmp" "$KEY_FILE" ||
+        die "could not write $KEY_FILE"
+    chmod 600 "$KEY_FILE" 2>/dev/null
+    echo "ctlogs: key saved in $KEY_FILE" >&2
+}
+
+# Asks for a key (or reads it from stdin), checks it against /v1/usage, saves it
+ask_key() {
+    local key
+    if [ -t 0 ]; then
+        echo "ctlogs needs an API key. Get one (free) at $DASHBOARD" >&2
+        read -rsp "Paste the key (hidden): " key </dev/tty; echo >&2
+    else
+        IFS= read -r key
+    fi
+    key=$(printf '%s' "$key" | tr -d '[:space:]')
+    [ -n "$key" ] || die "no key given. Get one at $DASHBOARD"
+    key_valid "$key" || die "that does not look like an API key"
+    api_get /v1/usage "$key"
+    [ "$HTTP" = 200 ] || fail_http
+    save_key "$key"
+    KEY=$key
+}
+
+# The key: CTLOGS_API_KEY, else the file, else ask (on a terminal only)
+load_key() {
+    KEY=${CTLOGS_API_KEY:-}
+    if [ -z "$KEY" ] && [ -f "$KEY_FILE" ]; then
+        KEY=$(tr -d '[:space:]' < "$KEY_FILE")
+    fi
+    if [ -n "$KEY" ]; then
+        key_valid "$KEY" && return 0
+        if [ -n "${CTLOGS_API_KEY:-}" ]; then die "CTLOGS_API_KEY does not look like an API key"; fi
+        die "the key in $KEY_FILE is malformed; get a new one at $DASHBOARD and run: ctlogs --key"
+    fi
+    if [ -t 0 ] && [ -t 2 ]; then
+        ask_key
+    else
+        echo "ctlogs: no API key in $KEY_FILE." >&2
+        echo "  Get one at $DASHBOARD and save it with: ctlogs --key" >&2
+        exit 1
+    fi
+}
+
+# The literal end of a regex, as a domain: 'jira.*bbva\.es' → bbva.es.
+# Walks back from the end over letters, digits, '-', '\.' and a bare '.'
+# between two label characters; stops at anything else.
+domain_from_regex() {
+    local p=$1 s="" c prev i
+    p=${p%\$}
+    i=${#p}
+    while [ "$i" -gt 0 ]; do
+        c=${p:i-1:1}
+        prev=""; [ "$i" -ge 2 ] && prev=${p:i-2:1}
+        if [[ "$c" =~ [A-Za-z0-9-] ]]; then
+            [ "$prev" = '\' ] && break          # \d, \w, ...
+            s=$c$s; i=$((i - 1))
+        elif [ "$c" = . ] && [ "$prev" = '\' ]; then
+            s=.$s; i=$((i - 2))
+        elif [ "$c" = . ] && [[ "$prev" =~ [A-Za-z0-9-] ]] && [[ "${s:0:1}" =~ [A-Za-z0-9] ]]; then
+            s=.$s; i=$((i - 1))
+        else
+            break
+        fi
+    done
+    s=${s#"${s%%[!.-]*}"}                       # no leading dots or dashes
+    printf '%s\n' "$s" | tr 'A-Z' 'a-z'
+}
+
+# ─── arguments ──────────────────────────────────────────────────────────────
+long=0 history=0 pages=20 domain="" args=()
+while [ $# -gt 0 ]; do
+    case "$1" in
+        -h|--help) usage; exit 0 ;;
+        --key)     ask_key; exit 0 ;;
+        --usage)   load_key; api_get /v1/usage "$KEY"
+                   [ "$HTTP" = 200 ] || fail_http
+                   jq -r '"plan        \(.plan)",
+                          "this month  \(.used) used, \(.remaining) left of \(.monthly_limit) (renews \(.resets_at))",
+                          (select(.hourly_limit) | "this hour   \(.hourly_used) used of \(.hourly_limit)")' "$TMP/body"
+                   exit 0 ;;
+        -l)        long=1; shift ;;
+        -a)        history=1; shift ;;
+        -n|-d)     [ $# -ge 2 ] || die "$1 needs a value"
+                   if [ "$1" = -n ]; then pages=$2; else domain=$2; fi
+                   shift 2 ;;
+        --)        shift; args+=("$@"); break ;;
+        -?*)       die "unknown option $1 (ctlogs --help)" ;;
+        *)         args+=("$1"); shift ;;
+    esac
+done
+[ ${#args[@]} -eq 1 ] || { usage >&2; exit 2; }
+re=${args[0]}
+[[ "$pages" =~ ^[0-9]+$ ]] || die "-n wants a number of pages"
+
+# The regex must compile in jq (Oniguruma) before any credit is spent
+jq -n --arg re "$re" '"" | test($re; "i")' >/dev/null 2>&1 || die "not a valid regex: $re"
+
+[ -n "$domain" ] || domain=$(domain_from_regex "$re")
+domain=${domain#\*.}
+domain=$(printf '%s' "$domain" | tr 'A-Z' 'a-z')
+[[ "$domain" == *.* ]] && [[ "$domain" =~ ^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$ ]] ||
+    die "cannot tell which domain to search from '$re'; name it with -d DOMAIN"
+
+load_key
+
+# ─── search ─────────────────────────────────────────────────────────────────
+if [ "$history" = 1 ]; then path=/v1/hosts-history/$domain; window="since 2013"
+else path=/v1/hosts/$domain; window="last 90 days"; fi
+[ -t 2 ] && echo "ctlogs: hostnames under $domain ($window) matching $re" >&2
+
+n=0 total=0 found=0 cursor="" more=0
+while :; do
+    if [ -n "$cursor" ]; then api_get "$path" "$KEY" "after=$cursor"; else api_get "$path" "$KEY"; fi
+    [ "$HTTP" = 200 ] || fail_http
+    n=$((n + 1))
+    # /v1/hosts rows: host, certs, first_seen, last_seen;
+    # /v1/hosts-history rows: name, first_seen, last_not_after
+    jq -r --arg re "$re" --argjson long "$long" '
+        .hosts[]? | (.host // .name) as $h | select($h | test($re; "i")) |
+        if $long == 1 then [$h, (.certs // ""), (.first_seen // ""), (.last_seen // .last_not_after // "")] | @tsv
+        else $h end' "$TMP/body" > "$TMP/page" || die "unexpected answer from $API"
+    cat "$TMP/page"
+    total=$((total + $(jq '.hosts | length' "$TMP/body")))
+    found=$((found + $(wc -l < "$TMP/page")))
+    cursor=$(jq -r 'if .has_next then .next_cursor // "" else "" end' "$TMP/body")
+    [ -n "$cursor" ] || break
+    if [ "$pages" -gt 0 ] && [ "$n" -ge "$pages" ]; then more=1; break; fi
+done
+
+echo "ctlogs: $found of $total hostnames under $domain match ($n page$([ "$n" = 1 ] || echo s), $window)" >&2
+[ "$more" = 1 ] && echo "ctlogs: stopped after $n pages; there are more (-n 0 for all, -d for a narrower domain)" >&2
+[ "$found" -gt 0 ]

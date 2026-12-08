@@ -27,7 +27,8 @@ olecharms/
 │   ├── trash                  #   Recoverable deletion (→ `olecharms trash`)
 │   ├── running / murder       #   Find processes; stop them politely, KILL last
 │   ├── tryna / timer          #   Retry until success; countdown with a notification
-│   └── jsonformat / url / line / scratch
+│   ├── jsonformat / url / line / scratch
+│   └── ctlogs                 #   Hostnames in Certificate Transparency logs by regex (api.ctlogs.dev)
 ├── shell/                     # Shell commands auto-sourced into bash/zsh sessions
 │   ├── clipboard.sh           #   copy / paste on top of bin/olecharms-clip
 │   ├── mkcd.sh                #   mkdir + cd in one step
@@ -578,7 +579,7 @@ Blocks are added with `append_block()` (one blank separator line, none when the 
 | `07-clipboard-doctor-fix` | olecharms-clip, copy/paste, terminal Vim, doctor repairs (git helpers, old ~/.vimrc copy, Windows Terminal font), `--fix` prompts |
 | `08-shared-secrets-extras` | Shared settings, secrets, zsh extras, bootstrap (incl. socket stdin) |
 | `10-reload` | Reloading the terminal: load time, stale detection, notice, the wrapper's offer in real zsh and bash |
-| `11-utilities` | Links in `~/.local/bin` (names taken, shims, moved checkout, a broken link of yours), trash (backends, batches, restore, refusals), running/murder, tryna, timer, jsonformat, url, line, scratch, tempe, wt, zoxide/fzf/mise in the loader, mise install with checksum, tldr |
+| `11-utilities` | Links in `~/.local/bin` (names taken, shims, moved checkout, a broken link of yours), trash (backends, batches, restore, refusals), running/murder, tryna, timer, jsonformat, url, line, scratch, ctlogs (against a local stand-in for the API), tempe, wt, zoxide/fzf/mise in the loader, mise install with checksum, tldr |
 | `12-identities` | ssk: add/set/list, bind/which/unbind (your own includeIf kept), run (key, author, GH_TOKEN), test, the old switch and its ssh-agent warning, doctor |
 | `13-agents-history-startup` | Agent instructions (Claude rules file, Codex block, refresh, off/on, a file of yours), Claude Code permission rules, history with secrets left out in real zsh and bash, paranoid wipe, startup time and `--profile` |
 | `14-home-installs` | Without root: sudo that cannot be used, a Mac without Homebrew, non-Debian; tools installed with mise (links, upgrade, prune), npm (the prefix in `~/.npmrc`, yours or nvm's left alone, doctor's offer) and install scripts (from a file, without sudo, https only); the summary; mise on a Mac without Homebrew and without GitHub; MacVim (install with signature checks, `mvim`, doctor, paranoid) |

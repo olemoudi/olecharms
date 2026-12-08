@@ -49,6 +49,7 @@ ssk bind work ~/work    # git inside ~/work always uses the "work" SSH key and e
 ssk run personal -- git push   # one command as another identity, nothing global changes
 wt feature-x            # a git worktree per task or agent; wt rm feature-x
 pwd | copy              # the clipboard, the same on Linux, macOS, WSL and over SSH
+ctlogs 'jira.*bbva\.es' # hostnames in Certificate Transparency logs (asks for an API key once)
 ```
 
 On macOS, `olecharms macvim` installs MacVim in `~/Applications` (no admin

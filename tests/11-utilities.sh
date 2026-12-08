@@ -1,6 +1,6 @@
 #!/bin/bash
 # The commands in bin/ and their links in ~/.local/bin, trash, running and
-# murder, tryna, timer, jsonformat, url, line, scratch; tempe and wt; zoxide,
+# murder, tryna, timer, jsonformat, url, line, scratch, ctlogs; tempe and wt; zoxide,
 # fzf's file lists and mise in the loader; installing mise and tldr's pages.
 . "$(dirname "$0")/lib/sandbox.sh" || exit 1
 H=$SB/home R=$SB/repo B=$SB/repo/bin L=$SB/home/.local/bin
@@ -189,6 +189,67 @@ unset OLECHARMS_MISE_TAG OLECHARMS_MISE_BASE
 printf '#!/bin/sh\ncase "$1" in --version) echo "tealdeer 1.6.1" ;; --update) echo updated >> "%s/tldr.log" ;; esac\n' "$SB" > "$SB/fake/tldr"; chmod +x "$SB/fake/tldr"
 PATH="$SB/fake:$PATH" lib 'tldr_cache_update' >/dev/null
 chk "tldr (tealdeer) pages downloaded"      grep -qx updated "$SB/tldr.log"
+
+echo "== 8. ctlogs (against a local stand-in for api.ctlogs.dev)"
+cat > "$SB/ctlogs-api.py" <<'EOF'
+import json, sys
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from urllib.parse import urlsplit, parse_qs
+PAGES = {None: (["bbva.es", "jira.bbva.es", "web.bbva.es"], "c+2/="),
+         "c+2/=": (["*.jira.bbva.es", "JIRA.pre.bbva.es", "wiki.bbva.es"], "")}
+class H(BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def send(self, code, body):
+        b = json.dumps(body).encode()
+        self.send_response(code); self.send_header("Content-Type", "application/json")
+        if code == 429: self.send_header("Retry-After", "42")
+        self.end_headers(); self.wfile.write(b)
+    def do_GET(self):
+        u = urlsplit(self.path); q = parse_qs(u.query)
+        with open(sys.argv[2], "a") as f: f.write(self.path + "\n")
+        if self.headers.get("Authorization") != "Bearer goodkey12345":
+            return self.send(401, {"error": "invalid api key"})
+        if u.path == "/v1/usage":
+            return self.send(200, {"plan": "free", "monthly_limit": 10000, "used": 3, "remaining": 9997,
+                                   "resets_at": "2027-01-01T00:00:00Z", "hourly_limit": 100, "hourly_used": 3})
+        if u.path == "/v1/hosts/busy.es": return self.send(429, {"error": "hourly limit"})
+        if u.path != "/v1/hosts/bbva.es": return self.send(200, {"hosts": [], "has_next": False, "next_cursor": ""})
+        hosts, nxt = PAGES[q.get("after", [None])[0]]
+        self.send(200, {"hosts": [{"host": h, "certs": 2, "first_seen": "2026-01-01T00:00:00Z",
+                                   "last_seen": "2026-11-01T00:00:00Z"} for h in hosts],
+                        "has_next": bool(nxt), "next_cursor": nxt})
+srv = HTTPServer(("127.0.0.1", 0), H)
+open(sys.argv[1], "w").write(str(srv.server_address[1]))
+srv.serve_forever()
+EOF
+python3 -I "$SB/ctlogs-api.py" "$SB/ctlogs.port" "$SB/ctlogs.log" & api_pid=$!
+for _ in 1 2 3 4 5 6 7 8 9 10; do [ -s "$SB/ctlogs.port" ] && break; sleep 0.2; done
+export CTLOGS_API="http://127.0.0.1:$(cat "$SB/ctlogs.port")"
+K=$H/.config/ctlogs/api-key
+out=$("$L/ctlogs" 'jira.*bbva\.es' </dev/null 2>&1); rc=$?
+chk "no key: points to the dashboard (rc=$rc)" bash -c '[ "$2" -ne 0 ] && grep -q "account.ctlogs.dev/dashboard" <<< "$1"' _ "$out" "$rc"
+out=$(echo badkey12345 | "$L/ctlogs" --key 2>&1)
+chk "a refused key is not saved"            bash -c '[ ! -e "$1" ] && grep -q "refused" <<< "$2"' _ "$K" "$out"
+echo goodkey12345 | "$L/ctlogs" --key >/dev/null 2>&1
+chk "a good key saved, mode 600"            bash -c 'grep -qx goodkey12345 "$1" && [ "$(stat -c %a "$1" 2>/dev/null || stat -f %Lp "$1")" = 600 ]' _ "$K"
+out=$("$L/ctlogs" 'jira.*bbva\.es' 2>/dev/null)
+chk "regex over every page, case ignored"   test "$out" = $'jira.bbva.es\n*.jira.bbva.es\nJIRA.pre.bbva.es'
+chk "the cursor URL-encoded"                grep -qi 'after=c%2B2%2F%3D' "$SB/ctlogs.log"
+chk "the key never in the URL"              bash -c '! grep -q goodkey "$1"' _ "$SB/ctlogs.log"
+out=$("$L/ctlogs" -n 1 -l '^w' -d bbva.es 2>&1)
+chk "-n 1 stops, says there are more; -l columns" bash -c 'grep -q "^web.bbva.es	2	2026-01-01" <<< "$1" && grep -q "there are more" <<< "$1" && ! grep -q wiki <<< "$1"' _ "$out"
+"$L/ctlogs" 'nomatch\.bbva\.es' >/dev/null 2>&1; rc=$?
+chk "nothing found: exit 1, like grep"      test "$rc" = 1
+out=$("$L/ctlogs" -d busy.es '^x' 2>&1)
+chk "rate limit: says when to retry"        grep -q "try again in 42s" <<< "$out"
+out=$("$L/ctlogs" --usage 2>&1)
+chk "--usage: credits left"                 grep -q "9997 left of 10000" <<< "$out"
+out=$("$L/ctlogs" 'jira.*' 2>&1)
+chk "no domain in the regex: asks for -d"   grep -q "name it with -d" <<< "$out"
+echo badkey12345 > "$K"
+out=$("$L/ctlogs" 'jira.*bbva\.es' 2>&1)
+chk "a revoked key: get a new one"          bash -c 'grep -q "account.ctlogs.dev/dashboard" <<< "$1" && grep -q "ctlogs --key" <<< "$1"' _ "$out"
+kill "$api_pid" 2>/dev/null; unset CTLOGS_API
 
 echo; echo "RESULT: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

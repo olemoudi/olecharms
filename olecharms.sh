@@ -5137,7 +5137,7 @@ agents_text() {
         echo "- \`trash <paths>\` deletes recoverably (Recycle Bin, Trash or a 30-day quarantine): use it instead of \`rm -rf\` for the user's files."
     [ -x "$SCRIPT_DIR/bin/olecharms-clip" ] && echo "- \`olecharms-clip copy\` (stdin) / \`olecharms-clip paste\`: the system clipboard."
     [ "$(readlink "$BIN_DIR/ctlogs" 2>/dev/null)" = "$SCRIPT_DIR/bin/ctlogs" ] &&
-        echo "- \`ctlogs '<regex>'\` lists hostnames from Certificate Transparency logs (ctlogs.dev); each page costs the user an API credit. Without a saved key it fails: tell the user to run \`ctlogs --key\` rather than looking for one."
+        echo "- \`ctlogs '<regex>'\` lists hostnames from Certificate Transparency logs (ctlogs.dev); each page costs the user an API credit, so try \`ctlogs -c '<regex>'\` (the local cache, free) first. Without a working key it goes on anonymously with the first page only: tell the user to run \`ctlogs --key\` rather than looking for a key."
     check_command rg && tools+=("\`rg\`")
     { check_command fd || check_command fdfind; } && tools+=("\`fd\`")
     check_command ag && tools+=("\`ag\`")

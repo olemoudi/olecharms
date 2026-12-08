@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # ctlogs — find hostnames in Certificate Transparency logs by regex (ctlogs.dev)
-# Usage: ctlogs [-l] [-a] [-n PAGES] [-d DOMAIN] REGEX
-#        ctlogs --key | --usage
+# Usage: ctlogs [-l] [-a] [-c] [-f] [-n PAGES] [-d DOMAIN] REGEX
+#        ctlogs --key | --usage | --cached
 #
 # ctlogs.dev has no regex search: it lists the hostnames under a domain
 # (/v1/hosts, 100 a page). So ctlogs takes the domain from the literal end of
@@ -10,6 +10,12 @@
 # ignored; not anchored, as in grep). -d names the domain when the regex does
 # not end in one.
 #
+# Credits: a search that finds something keeps the domain's whole list in
+# ~/.cache/ctlogs, so -c answers any later regex from it without the API, and
+# a search of a domain fetched less than 3 days ago asks before spending
+# credits again. When the key is refused or out of credits, ctlogs goes on
+# without it, like the website: anonymous requests get the first page only.
+#
 # The API key is kept in ~/.config/ctlogs/api-key (mode 600); CTLOGS_API_KEY
 # wins when set (for instance with `olecharms secret set CTLOGS_API_KEY`).
 set -u
@@ -17,16 +23,20 @@ set -u
 API=${CTLOGS_API:-https://api.ctlogs.dev}
 DASHBOARD=https://account.ctlogs.dev/dashboard
 KEY_FILE=${XDG_CONFIG_HOME:-$HOME/.config}/ctlogs/api-key
+CACHE_DIR=${XDG_CACHE_HOME:-$HOME/.cache}/ctlogs
+FRESH_SECONDS=$((3 * 24 * 3600))
 
 usage() {
     cat <<EOF
 Usage: ctlogs [options] REGEX
        ctlogs --key       save a new API key (asked, or read from stdin)
        ctlogs --usage     your plan and the credits left
+       ctlogs --cached    the domains in the local cache
 
 Hostnames seen in Certificate Transparency logs that match REGEX, e.g.
   ctlogs 'jira.*bbva\.es'      jira.bbva.es, jira.pre.bbva.es, *.jira.bbva.es ...
-  ctlogs '^(vpn|sso)\d*\.'  -d example.com
+  ctlogs -d example.com '^(vpn|sso)\d*\.'
+  ctlogs -c 'jira'             every cached domain, no API call, no credits
 
 Options:
   -d DOMAIN  search under DOMAIN (default: the literal end of REGEX)
@@ -34,6 +44,15 @@ Options:
   -a         all time since 2013 instead of the last 90 days (Pro Lite plan)
   -n PAGES   stop after PAGES pages of 100 hostnames (default 20; 0 = all)
              Each page costs one credit (free key: 100 an hour, 10,000 a month)
+  -c         the local cache only: every cached domain, or the one -d names
+  -f         ask the API even when the cache is less than 3 days old
+  --no-save  do not keep this search in the cache
+
+A search that finds something keeps the domain's whole list in
+${CACHE_DIR/#$HOME/\~}. A domain fetched less than 3 days ago: ctlogs asks
+whether to use the cache or spend credits (without a terminal it uses the
+cache; -f asks the API). A refused key, or no credits left: it goes on
+without a key, like the website (first page of 100 hostnames only).
 
 The API key is kept in ${KEY_FILE/#$HOME/\~} (CTLOGS_API_KEY wins).
 Get one at $DASHBOARD
@@ -41,6 +60,7 @@ EOF
 }
 
 die() { echo "ctlogs: $*" >&2; exit 1; }
+note() { echo "ctlogs: $*" >&2; }
 
 for c in curl jq; do
     command -v "$c" >/dev/null 2>&1 || die "needs $c"
@@ -52,18 +72,20 @@ trap 'rm -rf "$TMP"' EXIT
 key_valid() { [[ "$1" =~ ^[A-Za-z0-9._~+/=-]{8,512}$ ]]; }
 
 # GET $1 (path) with the query pairs that follow (name=value, URL-encoded by
-# curl). The key goes to curl on stdin, never on its command line, where any
-# user could read it in ps. Sets HTTP (status code); the body is in $TMP/body.
+# curl); key $2, or none (anonymous). The key goes to curl on stdin, never on
+# its command line, where any user could read it in ps. Sets HTTP (status
+# code); the body is in $TMP/body.
 api_get() {
     local path=$1 key=$2 a args=()
     shift 2
     for a in "$@"; do args+=(--data-urlencode "$a"); done
-    HTTP=$(printf 'header = "Authorization: Bearer %s"\n' "$key" |
+    HTTP=$({ [ -z "$key" ] || printf 'header = "Authorization: Bearer %s"\n' "$key"; } |
         curl -sS -G -K - --max-time 60 -o "$TMP/body" -D "$TMP/headers" \
              -w '%{http_code}' -A ctlogs-cli "${args[@]}" "$API$path") || HTTP=000
 }
 
 api_error() { jq -r '.error // empty' "$TMP/body" 2>/dev/null; }
+retry_after() { tr -d '\r' < "$TMP/headers" | sed -n 's/^[Rr]etry-[Aa]fter:[[:space:]]*//p' | head -n 1; }
 
 # Explains a failed request and exits
 fail_http() {
@@ -71,12 +93,12 @@ fail_http() {
     msg=$(api_error)
     case "$HTTP" in
         000) die "could not reach $API" ;;
-        401) echo "ctlogs: the API key was refused${msg:+ ($msg)}." >&2
+        401) note "the API key was refused${msg:+ ($msg)}."
              echo "  Get a new one at $DASHBOARD and save it with: ctlogs --key" >&2
              exit 1 ;;
         403) die "not allowed with this plan: ${msg:-forbidden}" ;;
         422) die "too many certificates under that domain: ${msg:-try a longer domain with -d}" ;;
-        429) retry=$(tr -d '\r' < "$TMP/headers" | sed -n 's/^[Rr]etry-[Aa]fter:[[:space:]]*//p' | head -n 1)
+        429) retry=$(retry_after)
              die "rate limit reached${msg:+ ($msg)}${retry:+; try again in ${retry}s}" ;;
         *)   die "HTTP $HTTP${msg:+: $msg}" ;;
     esac
@@ -88,20 +110,25 @@ save_key() {
     ( umask 077; printf '%s\n' "$key" > "$KEY_FILE.tmp" ) && mv -f "$KEY_FILE.tmp" "$KEY_FILE" ||
         die "could not write $KEY_FILE"
     chmod 600 "$KEY_FILE" 2>/dev/null
-    echo "ctlogs: key saved in $KEY_FILE" >&2
+    note "key saved in $KEY_FILE"
 }
 
-# Asks for a key (or reads it from stdin), checks it against /v1/usage, saves it
+# Asks for a key (or reads it from stdin), checks it against /v1/usage, saves
+# it. With "optional", an empty answer goes on without a key, this time.
 ask_key() {
     local key
     if [ -t 0 ]; then
         echo "ctlogs needs an API key. Get one (free) at $DASHBOARD" >&2
+        [ "${1:-}" = optional ] && echo "  (Enter without one: anonymous, first page only)" >&2
         read -rsp "Paste the key (hidden): " key </dev/tty; echo >&2
     else
         IFS= read -r key
     fi
     key=$(printf '%s' "$key" | tr -d '[:space:]')
-    [ -n "$key" ] || die "no key given. Get one at $DASHBOARD"
+    if [ -z "$key" ]; then
+        [ "${1:-}" = optional ] && { KEY=""; return 0; }
+        die "no key given. Get one at $DASHBOARD"
+    fi
     key_valid "$key" || die "that does not look like an API key"
     api_get /v1/usage "$key"
     [ "$HTTP" = 200 ] || fail_http
@@ -109,7 +136,8 @@ ask_key() {
     KEY=$key
 }
 
-# The key: CTLOGS_API_KEY, else the file, else ask (on a terminal only)
+# The key: CTLOGS_API_KEY, else the file, else ask (on a terminal); with
+# none, KEY is empty and the requests go out anonymously
 load_key() {
     KEY=${CTLOGS_API_KEY:-}
     if [ -z "$KEY" ] && [ -f "$KEY_FILE" ]; then
@@ -121,12 +149,12 @@ load_key() {
         die "the key in $KEY_FILE is malformed; get a new one at $DASHBOARD and run: ctlogs --key"
     fi
     if [ -t 0 ] && [ -t 2 ]; then
-        ask_key
+        ask_key optional
     else
-        echo "ctlogs: no API key in $KEY_FILE." >&2
+        note "no API key in $KEY_FILE."
         echo "  Get one at $DASHBOARD and save it with: ctlogs --key" >&2
-        exit 1
     fi
+    [ -n "$KEY" ] || note "going on without a key, like the website: first page only"
 }
 
 # The literal end of a regex, as a domain: 'jira.*bbva\.es' → bbva.es.
@@ -154,20 +182,117 @@ domain_from_regex() {
     printf '%s\n' "$s" | tr 'A-Z' 'a-z'
 }
 
+# ─── cache ──────────────────────────────────────────────────────────────────
+# One file per domain and window (recent/ or all/): a header line
+#   # fetched=EPOCH pages=N complete=yes|no
+# then host<TAB>certs<TAB>first_seen<TAB>last_seen, one line per hostname.
+
+cache_file() { printf '%s/%s/%s.tsv\n' "$CACHE_DIR" "$1" "$2"; }
+cache_meta() { sed -n "1s/^# .*$2=\([^ ]*\).*/\1/p" "$1"; }
+
+# "5h ago", "2d ago"
+age_of() {
+    local s=$(( $(date +%s) - $(cache_meta "$1" fetched) ))
+    if [ "$s" -lt 3600 ]; then echo "$((s / 60))m ago"
+    elif [ "$s" -lt 172800 ]; then echo "$((s / 3600))h ago"
+    else echo "$((s / 86400))d ago"; fi
+}
+
+describe_cache() {
+    local f=$1 n c
+    n=$(grep -vc '^#' "$f")
+    c=$(cache_meta "$f" complete)
+    printf '%s hostnames, fetched %s%s' "$n" "$(age_of "$f")" "$([ "$c" = yes ] || echo ', partial')"
+}
+
+# Keeps $TMP/rows (this search) for domain $1 in window $2; pages $3,
+# complete $4. A partial list is merged into what was there (new rows win).
+cache_save() {
+    local f
+    f=$(cache_file "$2" "$1")
+    ( umask 077; mkdir -p "${f%/*}" ) || { note "could not create ${f%/*}; not cached"; return 0; }
+    {
+        echo "# fetched=$(date +%s) pages=$3 complete=$4"
+        if [ "$4" = yes ] || [ ! -f "$f" ]; then
+            cat "$TMP/rows"
+        else
+            { cat "$TMP/rows"; grep -v '^#' "$f"; } | awk -F'\t' '!seen[$1]++'
+        fi
+    } > "$TMP/cache" && ( umask 077; cp "$TMP/cache" "$f.tmp" ) && mv -f "$f.tmp" "$f" ||
+        note "could not write $f; not cached"
+}
+
+# The cache for domain $1 (window $2): its own file, or the complete one of
+# a parent domain, which holds every name under it. Empty if none.
+cache_find() {
+    local d=$1 f
+    f=$(cache_file "$2" "$d")
+    [ -f "$f" ] && { echo "$f"; return 0; }
+    while [[ "${d#*.}" == *.* ]]; do
+        d=${d#*.}
+        f=$(cache_file "$2" "$d")
+        [ -f "$f" ] && [ "$(cache_meta "$f" complete)" = yes ] && { echo "$f"; return 0; }
+    done
+    return 1
+}
+
+# Hostname rows on stdin that match the regex (and lie under $UNDER when
+# set): the host, or the row with -l
+filter_rows() {
+    jq -Rr --arg re "$re" --argjson long "$long" --arg under "${UNDER:-}" '
+        select(length > 0 and (startswith("#") | not)) | split("\t") |
+        select($under == "" or (.[0] | ascii_downcase | ltrimstr("*.") | . == $under or endswith("." + $under))) |
+        select(.[0] | test($re; "i")) | if $long == 1 then join("\t") else .[0] end'
+}
+
+# Searches the cache files given; prints what matches, says where it came from
+search_cache() {
+    local f f_name found n=0
+    for f in "$@"; do
+        n=$((n + 1))
+        [ $# -gt 1 ] && ! [ -t 2 ] && continue
+        f_name=${f##*/}
+        note "from the cache: ${f_name%.tsv} ($(describe_cache "$f"))"
+    done
+    { for f in "$@"; do grep -v '^#' "$f"; done; } | awk -F'\t' '!seen[$1]++' | filter_rows > "$TMP/out"
+    cat "$TMP/out"
+    found=$(wc -l < "$TMP/out" | tr -d ' ')
+    note "$found match in the cache ($n domain$([ "$n" = 1 ] || echo s), $window; no credits spent)"
+    [ "$found" -gt 0 ]
+}
+
+list_cache() {
+    local f f_name any=0 w
+    for w in recent all; do
+        for f in "$CACHE_DIR/$w"/*.tsv; do
+            [ -f "$f" ] || continue
+            any=1
+            f_name=${f##*/}
+            printf '%-30s %-7s %s\n' "${f_name%.tsv}" "$w" "$(describe_cache "$f")"
+        done
+    done
+    [ "$any" = 1 ] || note "the cache is empty ($CACHE_DIR)"
+}
+
 # ─── arguments ──────────────────────────────────────────────────────────────
-long=0 history=0 pages=20 domain="" args=()
+long=0 history=0 pages=20 domain="" cache_only=0 force=0 save=1 args=()
 while [ $# -gt 0 ]; do
     case "$1" in
         -h|--help) usage; exit 0 ;;
         --key)     ask_key; exit 0 ;;
-        --usage)   load_key; api_get /v1/usage "$KEY"
+        --usage)   load_key; [ -n "$KEY" ] || exit 1
+                   api_get /v1/usage "$KEY"
                    [ "$HTTP" = 200 ] || fail_http
                    jq -r '"plan        \(.plan)",
                           "this month  \(.used) used, \(.remaining) left of \(.monthly_limit) (renews \(.resets_at))",
                           (select(.hourly_limit) | "this hour   \(.hourly_used) used of \(.hourly_limit)")' "$TMP/body"
                    exit 0 ;;
+        --cached)  list_cache; exit 0 ;;
+        --no-save) save=0; shift ;;
         -l)        long=1; shift ;;
         -a)        history=1; shift ;;
+        -c)        cache_only=1; shift ;;
+        -f)        force=1; shift ;;
         -n|-d)     [ $# -ge 2 ] || die "$1 needs a value"
                    if [ "$1" = -n ]; then pages=$2; else domain=$2; fi
                    shift 2 ;;
@@ -183,38 +308,99 @@ re=${args[0]}
 # The regex must compile in jq (Oniguruma) before any credit is spent
 jq -n --arg re "$re" '"" | test($re; "i")' >/dev/null 2>&1 || die "not a valid regex: $re"
 
+if [ "$history" = 1 ]; then cwin=all window="since 2013"; else cwin=recent window="last 90 days"; fi
+
+valid_domain() { [[ "$1" == *.* ]] && [[ "$1" =~ ^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$ ]]; }
+norm_domain() { local d=${1#\*.}; printf '%s' "$d" | tr 'A-Z' 'a-z'; }
+
+# ─── the cache only (-c) ────────────────────────────────────────────────────
+if [ "$cache_only" = 1 ]; then
+    if [ -n "$domain" ]; then
+        domain=$(norm_domain "$domain")
+        valid_domain "$domain" || die "not a domain: $domain"
+        f=$(cache_find "$domain" "$cwin") ||
+            die "$domain is not in the cache ($window); ctlogs --cached lists what is"
+        UNDER=$domain search_cache "$f"
+    else
+        files=()
+        for f in "$CACHE_DIR/$cwin"/*.tsv; do [ -f "$f" ] && files+=("$f"); done
+        [ ${#files[@]} -gt 0 ] || die "nothing in the cache ($window) yet"
+        search_cache "${files[@]}"
+    fi
+    exit
+fi
+
 [ -n "$domain" ] || domain=$(domain_from_regex "$re")
-domain=${domain#\*.}
-domain=$(printf '%s' "$domain" | tr 'A-Z' 'a-z')
-[[ "$domain" == *.* ]] && [[ "$domain" =~ ^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$ ]] ||
-    die "cannot tell which domain to search from '$re'; name it with -d DOMAIN"
+domain=$(norm_domain "$domain")
+valid_domain "$domain" || die "cannot tell which domain to search from '$re'; name it with -d DOMAIN"
+
+# ─── a recent search of the same domain: ask before spending credits ───────
+if [ "$force" = 0 ] && cf=$(cache_find "$domain" "$cwin") &&
+   [ $(( $(date +%s) - $(cache_meta "$cf" fetched) )) -lt "$FRESH_SECONDS" ]; then
+    if [ -t 0 ] && [ -t 2 ]; then
+        f_name=${cf##*/}; f_name=${f_name%.tsv}
+        [ "$f_name" = "$domain" ] && f_name="" || f_name=" of $f_name"
+        echo "ctlogs: $domain is in the cache$f_name ($(describe_cache "$cf"))." >&2
+        read -rp "Use the cache [Y], or ask ctlogs.dev and spend credits [n]? " ans </dev/tty
+        case "$ans" in [nN]*) ;; *) UNDER=$domain search_cache "$cf"; exit ;; esac
+    else
+        note "using the cache, less than 3 days old (-f asks the API)"
+        UNDER=$domain search_cache "$cf"; exit
+    fi
+fi
 
 load_key
 
 # ─── search ─────────────────────────────────────────────────────────────────
-if [ "$history" = 1 ]; then path=/v1/hosts-history/$domain; window="since 2013"
-else path=/v1/hosts/$domain; window="last 90 days"; fi
-[ -t 2 ] && echo "ctlogs: hostnames under $domain ($window) matching $re" >&2
+if [ "$history" = 1 ]; then path=/v1/hosts-history/$domain; else path=/v1/hosts/$domain; fi
+[ -t 2 ] && note "hostnames under $domain ($window) matching $re"
 
-n=0 total=0 found=0 cursor="" more=0
+# A refused key or one out of credits: on without it, once
+drop_key() {
+    local why=$1 retry
+    retry=$(retry_after)
+    note "$why${retry:+ (again in ${retry}s)}; going on without a key, like the website (first page only)"
+    [ "$HTTP" = 401 ] && echo "  Get a new key at $DASHBOARD and save it with: ctlogs --key" >&2
+    KEY=""
+}
+
+: > "$TMP/rows"
+n=0 found=0 cursor="" more=0 anon_stop=0
 while :; do
     if [ -n "$cursor" ]; then api_get "$path" "$KEY" "after=$cursor"; else api_get "$path" "$KEY"; fi
+    if [ -n "$KEY" ]; then
+        case "$HTTP" in
+            401) drop_key "the API key was refused"; continue ;;
+            429) drop_key "no credits left on the key, or its hourly limit"; continue ;;
+        esac
+    fi
+    if [ -z "$KEY" ] && [ "$HTTP" = 403 ] && [ -n "$cursor" ]; then
+        anon_stop=1; more=1; break                  # anonymous: page 1 only
+    fi
     [ "$HTTP" = 200 ] || fail_http
     n=$((n + 1))
     # /v1/hosts rows: host, certs, first_seen, last_seen;
     # /v1/hosts-history rows: name, first_seen, last_not_after
-    jq -r --arg re "$re" --argjson long "$long" '
-        .hosts[]? | (.host // .name) as $h | select($h | test($re; "i")) |
-        if $long == 1 then [$h, (.certs // ""), (.first_seen // ""), (.last_seen // .last_not_after // "")] | @tsv
-        else $h end' "$TMP/body" > "$TMP/page" || die "unexpected answer from $API"
-    cat "$TMP/page"
-    total=$((total + $(jq '.hosts | length' "$TMP/body")))
-    found=$((found + $(wc -l < "$TMP/page")))
+    jq -r '.hosts[]? | [(.host // .name), (.certs // ""), (.first_seen // ""),
+                        (.last_seen // .last_not_after // "")] | @tsv' "$TMP/body" > "$TMP/page" ||
+        die "unexpected answer from $API"
+    cat "$TMP/page" >> "$TMP/rows"
+    filter_rows < "$TMP/page" | tee -a "$TMP/out"
     cursor=$(jq -r 'if .has_next then .next_cursor // "" else "" end' "$TMP/body")
     [ -n "$cursor" ] || break
+    if [ -z "$KEY" ]; then anon_stop=1; more=1; break; fi
     if [ "$pages" -gt 0 ] && [ "$n" -ge "$pages" ]; then more=1; break; fi
 done
 
-echo "ctlogs: $found of $total hostnames under $domain match ($n page$([ "$n" = 1 ] || echo s), $window)" >&2
-[ "$more" = 1 ] && echo "ctlogs: stopped after $n pages; there are more (-n 0 for all, -d for a narrower domain)" >&2
+total=$(wc -l < "$TMP/rows" | tr -d ' ')
+[ -f "$TMP/out" ] && found=$(wc -l < "$TMP/out" | tr -d ' ')
+note "$found of $total hostnames under $domain match ($n page$([ "$n" = 1 ] || echo s), $window)"
+if [ "$anon_stop" = 1 ]; then
+    note "without a key only the first page is served; there are more (a key: $DASHBOARD)"
+elif [ "$more" = 1 ]; then
+    note "stopped after $n pages; there are more (-n 0 for all, -d for a narrower domain)"
+fi
+if [ "$found" -gt 0 ] && [ "$save" = 1 ]; then
+    cache_save "$domain" "$cwin" "$n" "$([ "$more" = 1 ] && echo no || echo yes)"
+fi
 [ "$found" -gt 0 ]

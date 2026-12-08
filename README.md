@@ -50,6 +50,7 @@ ssk run personal -- git push   # one command as another identity, nothing global
 wt feature-x            # a git worktree per task or agent; wt rm feature-x
 pwd | copy              # the clipboard, the same on Linux, macOS, WSL and over SSH
 ctlogs 'jira.*bbva\.es' # hostnames in Certificate Transparency logs (asks for an API key once)
+ctlogs -c 'jira'        # the same, from what earlier searches cached: no credits
 ```
 
 On macOS, `olecharms macvim` installs MacVim in `~/Applications` (no admin

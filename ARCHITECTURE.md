@@ -28,7 +28,8 @@ olecharms/
 │   ├── running / murder       #   Find processes; stop them politely, KILL last
 │   ├── tryna / timer          #   Retry until success; countdown with a notification
 │   ├── jsonformat / url / line / scratch
-│   └── ctlogs                 #   Hostnames in Certificate Transparency logs by regex (api.ctlogs.dev)
+│   └── ctlogs                 #   Hostnames in Certificate Transparency logs by regex (api.ctlogs.dev),
+│                              #     cached in ~/.cache/ctlogs (-c: cache only); anonymous when the key fails
 ├── shell/                     # Shell commands auto-sourced into bash/zsh sessions
 │   ├── clipboard.sh           #   copy / paste on top of bin/olecharms-clip
 │   ├── mkcd.sh                #   mkdir + cd in one step

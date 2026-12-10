@@ -239,6 +239,13 @@ out=$(echo badkey12345 | "$L/ctlogs" --key 2>&1)
 chk "a refused key is not saved"            bash -c '[ ! -e "$1" ] && grep -q "refused" <<< "$2"' _ "$K" "$out"
 echo goodkey12345 | "$L/ctlogs" --key >/dev/null 2>&1
 chk "a good key saved, mode 600"            bash -c 'grep -qx goodkey12345 "$1" && [ "$(stat -c %a "$1" 2>/dev/null || stat -f %Lp "$1")" = 600 ]' _ "$K"
+out=$(cd "$H" && { sleep 1; printf '\033[200~goodkey12345\033[201~\n'; } | script -qc "$L/ctlogs --key" /dev/null 2>&1 | tr -d '\r')
+chk "a pasted key echoed masked, bracketed paste dropped" bash -c 'grep -q "good\*\*\*\*2345 (12 characters)" <<< "$1" && ! grep -q goodkey12345 <<< "$1" && grep -q "key saved" <<< "$1"' _ "$out"
+out=$(echo 'abc:def!ghij' | "$L/ctlogs" --key 2>&1)
+chk "a malformed key: masked, and why"      bash -c 'grep -q "abc:\*\*\*\*ghij" <<< "$1" && grep -q "does not: .*!" <<< "$1" && grep -q "does not: .*:" <<< "$1"' _ "$out"
+out=$(head -c 300 /dev/zero | tr '\0' a | "$L/ctlogs" --key 2>&1)
+chk "a 300-character key is a key (macOS: regex bounds stop at 255)" bash -c 'grep -q refused <<< "$1" && ! grep -q "does not look like" <<< "$1"' _ "$out"
+echo goodkey12345 | "$L/ctlogs" --key >/dev/null 2>&1
 out=$("$L/ctlogs" 'jira.*bbva\.es' 2>/dev/null)
 chk "regex over every page, case ignored"   test "$out" = $'jira.bbva.es\n*.jira.bbva.es\nJIRA.pre.bbva.es'
 chk "the cursor URL-encoded"                grep -qi 'after=c%2B2%2F%3D' "$SB/ctlogs.log"

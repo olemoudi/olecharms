@@ -69,19 +69,69 @@ done
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/ctlogs.XXXXXX") || die "could not create a temporary folder"
 trap 'rm -rf "$TMP"' EXIT
 
-key_valid() { [[ "$1" =~ ^[A-Za-z0-9._~+/=-]{8,512}$ ]]; }
+# The characters an API key may hold. No {8,512} bound in the regex: macOS's
+# regex library refuses a bound over 255 (RE_DUP_MAX), so the test failed for
+# every key there; the length is checked apart.
+KEY_RE='^[A-Za-z0-9._~+/=-]+$'
+key_valid() { [ ${#1} -ge 8 ] && [ ${#1} -le 512 ] && [[ "$1" =~ $KEY_RE ]]; }
+
+# A key shown masked: its first and last 4 characters with a * for each one
+# between, all *s while it is shorter than 12
+mask_key() {
+    local k=$1 n=${#1} stars="" i=0 shown=0
+    [ "$n" -ge 12 ] && shown=4
+    while [ "$i" -lt $((n - 2 * shown)) ]; do stars="$stars*"; i=$((i + 1)); done
+    if [ "$shown" = 4 ]; then printf '%s%s%s' "${k:0:4}" "$stars" "${k:n-4}"; else printf '%s' "$stars"; fi
+}
+
+# Why $1 is not a key: its length, or the characters a key does not hold
+# (shown with cat -v, so a control character such as ESC is visible as ^[)
+key_problem() {
+    local odd
+    odd=$(printf '%s' "$1" | LC_ALL=C tr -d 'A-Za-z0-9._~+/=-' | fold -w1 | sort -u | tr -d '\n' | cat -v)
+    if [ -n "$odd" ]; then printf 'it holds characters an API key does not: %s' "$odd"
+    elif [ ${#1} -lt 8 ]; then printf 'only %s characters' "${#1}"
+    else printf '%s characters, more than 512' "${#1}"; fi
+}
+
+# Reads a key from the terminal into TYPED, echoing it masked as it comes
+# (mask_key), so a bad paste shows: what it starts and ends with, its length.
+# Backspace deletes, Ctrl-U clears, escape sequences (bracketed paste) are
+# dropped, Enter ends.
+read_key_masked() {
+    local c prompt="Paste the key: "
+    TYPED=""
+    printf '%s' "$prompt" >&2
+    while IFS= read -rsn1 c </dev/tty; do
+        case "$c" in
+            ''|$'\n'|$'\r') break ;;
+            $'\x7f'|$'\b') TYPED=${TYPED%?} ;;
+            $'\x15') TYPED="" ;;
+            $'\e') while IFS= read -rsn1 -t 1 c </dev/tty; do
+                       case "$c" in [A-Za-z~]) break ;; esac
+                   done ;;
+            *) TYPED=$TYPED$c ;;
+        esac
+        printf '\r\033[K%s%s' "$prompt" "$(mask_key "$TYPED")" >&2
+    done
+    TYPED=$(printf '%s' "$TYPED" | tr -d '[:space:]')
+    printf '\r\033[K%s%s' "$prompt" "$(mask_key "$TYPED")" >&2
+    [ -n "$TYPED" ] && printf ' (%s characters)' "${#TYPED}" >&2
+    echo >&2
+}
 
 # GET $1 (path) with the query pairs that follow (name=value, URL-encoded by
 # curl); key $2, or none (anonymous). The key goes to curl on stdin, never on
 # its command line, where any user could read it in ps. Sets HTTP (status
-# code); the body is in $TMP/body.
+# code); the body is in $TMP/body. ${args[@]+...}: bash before 4.4 (macOS
+# ships 3.2) calls an empty "${args[@]}" unbound under set -u.
 api_get() {
     local path=$1 key=$2 a args=()
     shift 2
     for a in "$@"; do args+=(--data-urlencode "$a"); done
     HTTP=$({ [ -z "$key" ] || printf 'header = "Authorization: Bearer %s"\n' "$key"; } |
         curl -sS -G -K - --max-time 60 -o "$TMP/body" -D "$TMP/headers" \
-             -w '%{http_code}' -A ctlogs-cli "${args[@]}" "$API$path") || HTTP=000
+             -w '%{http_code}' -A ctlogs-cli ${args[@]+"${args[@]}"} "$API$path") || HTTP=000
 }
 
 api_error() { jq -r '.error // empty' "$TMP/body" 2>/dev/null; }
@@ -120,7 +170,7 @@ ask_key() {
     if [ -t 0 ]; then
         echo "ctlogs needs an API key. Get one (free) at $DASHBOARD" >&2
         [ "${1:-}" = optional ] && echo "  (Enter without one: anonymous, first page only)" >&2
-        read -rsp "Paste the key (hidden): " key </dev/tty; echo >&2
+        read_key_masked; key=$TYPED
     else
         IFS= read -r key
     fi
@@ -129,7 +179,8 @@ ask_key() {
         [ "${1:-}" = optional ] && { KEY=""; return 0; }
         die "no key given. Get one at $DASHBOARD"
     fi
-    key_valid "$key" || die "that does not look like an API key"
+    key_valid "$key" ||
+        die "that does not look like an API key ($(mask_key "$key"), $(key_problem "$key"))"
     api_get /v1/usage "$key"
     [ "$HTTP" = 200 ] || fail_http
     save_key "$key"
@@ -145,8 +196,8 @@ load_key() {
     fi
     if [ -n "$KEY" ]; then
         key_valid "$KEY" && return 0
-        if [ -n "${CTLOGS_API_KEY:-}" ]; then die "CTLOGS_API_KEY does not look like an API key"; fi
-        die "the key in $KEY_FILE is malformed; get a new one at $DASHBOARD and run: ctlogs --key"
+        if [ -n "${CTLOGS_API_KEY:-}" ]; then die "CTLOGS_API_KEY does not look like an API key ($(key_problem "$KEY"))"; fi
+        die "the key in $KEY_FILE is malformed ($(key_problem "$KEY")); get a new one at $DASHBOARD and run: ctlogs --key"
     fi
     if [ -t 0 ] && [ -t 2 ]; then
         ask_key optional

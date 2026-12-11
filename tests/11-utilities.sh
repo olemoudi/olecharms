@@ -301,6 +301,7 @@ class H(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
     def do_GET(self):
         k = self.server.kind
+        open(sys.argv[1] + ".hits", "a").write(k + "\n")
         if k == "auth": self.send(401, b"no", WWW_Authenticate='Basic realm="intranet"')
         elif k == "away": self.send(302, Location="https://elsewhere.example.net/start")
         elif k == "login":
@@ -339,6 +340,13 @@ chk "connected, nothing back: NO_CONTENT"   bash -c 'grep -q "	NO_CONTENT	.*empt
 chk "refused: NO_CONNECT"                   bash -c 'grep -q "	NO_CONNECT	1 refused" <<< "$1"' _ "$(row_of 1)"
 chk "the input's order kept"                test "$(cut -f3 <<< "$out" | tail -n +2 | tr '\n' ' ')" = "$P_auth $P_away $P_login $P_empty $P_tls $P_hangup 1 "
 chk "a port scan suggested, not run"        grep -q "^NO_CONNECT: .*nmap .* 127.0.0.1$" "$SB/cr.err"
+: > "$SB/cr.ports.hits"
+out=$("$L/canreach" --private -t 2 -f tsv -p "$P_tls,$P_auth" "$ip" 2>/dev/null </dev/null)
+chk "an answer on the first port: no request to the next" bash -c 'grep -q "	$2	OK	" <<< "$1" && ! grep -q auth "$3"' _ "$out" "$P_tls" "$SB/cr.ports.hits"
+out=$("$L/canreach" --private -t 2 -f tsv -p "1,$P_hangup,$P_auth" "$ip" 2>/dev/null </dev/null)
+chk "ports in order: the first that answers HTTP, what the others did" bash -c 'grep -q "	$3	HTTP_401	401; .*$2: connected, empty reply; 1 refused" <<< "$1"' _ "$out" "$P_hangup" "$P_auth"
+out=$("$L/canreach" --private -t 2 -f tsv -p 1,2,3 "$ip" 2>/dev/null </dev/null)
+chk "no port answers: grouped, no port column" bash -c 'grep -q "	-	NO_CONNECT	1, 2, 3 refused" <<< "$1"' _ "$out"
 printf '# a comment\nhttps://User@Nope.Invalid./path\nbad host!\n10.1.2.3 , 10.1.2.3\nlocalhost\n' > "$SB/hosts.txt"
 out=$("$L/canreach" -t 2 "$SB/hosts.txt" 2>"$SB/cr.err" </dev/null)
 chk "a file: URLs cut to the host, duplicates once" bash -c 'grep -q "^nope.invalid  .*NO_DNS" <<< "$1" && [ "$(grep -c "^10.1.2.3 " <<< "$1")" = 1 ]' _ "$out"

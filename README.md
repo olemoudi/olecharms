@@ -51,7 +51,7 @@ wt feature-x            # a git worktree per task or agent; wt rm feature-x
 pwd | copy              # the clipboard, the same on Linux, macOS, WSL and over SSH
 ctlogs 'jira.*bbva\.es' # hostnames in Certificate Transparency logs (asks for an API key once)
 ctlogs -c 'jira'        # the same, from what earlier searches cached: no credits
-canreach hosts.txt      # which hostnames this connection reaches: DNS, private IP, 443/8443, redirects
+canreach hosts.txt      # which hostnames this connection reaches: DNS, private IP, web ports, redirects
 canreach 'a.example.com,*.example.com'  # a list, wildcards too (names from certificates, ctlogs)
 ```
 

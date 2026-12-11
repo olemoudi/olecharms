@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
-# canreach — can this connection reach these hostnames? DNS, private IPs, HTTPS on 443/8443, redirects
+# canreach — can this connection reach these hostnames? DNS, private IPs, web ports, redirects
 # Usage: canreach [options] FILE | FQDN | FQDN,FQDN,... (as many as you like; - or a pipe: stdin)
 #
 # Every hostname gets one result, the first of these that applies:
 #   NO_DNS      it does not resolve (NXDOMAIN, no address, a CNAME to nowhere)
 #   PRIVATE_IP  it resolves only to addresses that are not routable on the
 #               internet (10/8, 172.16/12, 192.168/16, 100.64/10, fc00::/7...)
-#   NO_CONNECT  neither 443 nor 8443 accept a connection: a port scan is
-#               suggested at the end, never run
+#   NO_CONNECT  no web port accepts a connection (443, 8443, 80, 8080, 4443,
+#               9443, 8000, 8888): a port scan is suggested at the end, never run
 #   NO_CONTENT  it connects but gives nothing usable: an empty reply, a failed
 #               TLS handshake, an answer that is not HTTP, an empty body
 #   HTTP_nnn    GET / answers an error or an odd status (401, 403, 404, 5xx...)
@@ -21,9 +21,15 @@
 # parent domain, www — says whether a random name resolves (wildcard DNS)
 # and what the parent's CNAME is, and tests up to -w of those names.
 #
+# Ports are tried in order, each one second after the one before unless that
+# one has answered HTTP by then: a host that answers on 443 gets one request,
+# and one that answers on none is done in about the time of one timeout.
+# 80, 8080, 8000 and 8888 are asked in plain HTTP first, the others in HTTPS;
+# a port that speaks the other one is asked again in it.
+#
 # Polite on purpose: one DNS lookup per name and one GET / per port tried
-# (plus same-host redirects), a handful of hosts at a time; no port scans,
-# no guessing beyond www.
+# (plus same-host redirects), no port tried once an earlier one answered,
+# hosts checked 16 at a time; no port scans, no guessing beyond www.
 set -u
 
 UA="Mozilla/5.0 (compatible; canreach/1)"
@@ -41,9 +47,9 @@ are fine), a hostname, or hostnames separated by commas. - or a pipe: stdin.
   canreach api.example.com:9443          only that port
 
 Options:
-  -p PORTS   ports to try, in order (default 443,8443)
+  -p PORTS   ports to try, in order (default 443,8443,80,8080,4443,9443,8000,8888)
   -t SECS    connection timeout (default 5; a whole request: 3 times that)
-  -j N       hostnames checked at a time (default 8)
+  -j N       hostnames checked at a time (default 16, at most 64)
   -w N       names to test for each wildcard (default 3)
   --ct       for wildcards, also ask ctlogs.dev (spends ctlogs credits;
              by default only its local cache is read, which is free)
@@ -120,21 +126,24 @@ row() {
 
 # resolve NAME: IPS (IPv4 first, one a line), CNAME (the last target of the
 # chain), DNS_ST (NOERROR, NXDOMAIN, SERVFAIL... TIMEOUT). getent asks what
-# programs ask (/etc/hosts, a VPN's DNS); dig tells why nothing came back.
+# programs ask (/etc/hosts, a VPN's DNS); dig, at the same time, tells why
+# nothing came back.
 resolve() {
-    local h=$1 out g
+    local h=$1 out="" g="" df="" dpid=""
     IPS="" CNAME="" DNS_ST=""
-    if [ "$CR_DIG" = 1 ]; then
-        out=$(dig +time=3 +tries=2 +noall +comments +answer "$h" A "$h" AAAA 2>/dev/null)
+    if [ "$CR_DIG" = 1 ] && df=$(mktemp "$W/dig.XXXXXX"); then
+        dig +time=3 +tries=2 +noall +comments +answer "$h" A "$h" AAAA > "$df" 2>/dev/null &
+        dpid=$!
+    fi
+    [ "$CR_GETENT" = 1 ] && g=$(run_to 10 getent ahosts "$h" 2>/dev/null | awk '{ print $1 }')
+    if [ -n "$dpid" ]; then
+        wait "$dpid"; out=$(cat "$df"); rm -f "$df"
         DNS_ST=$(printf '%s\n' "$out" | sed -n 's/.*status: \([A-Z]*\).*/\1/p' | head -n 1)
         [ -n "$DNS_ST" ] || DNS_ST=TIMEOUT
         CNAME=$(printf '%s\n' "$out" | awk '$4 == "CNAME" { c = $5 } END { sub(/\.$/, "", c); print c }')
         IPS=$(printf '%s\n' "$out" | awk '$4 == "A" || $4 == "AAAA" { print $5 }')
     fi
-    if [ "$CR_GETENT" = 1 ]; then
-        g=$(run_to 10 getent ahosts "$h" 2>/dev/null | awk '{ print $1 }')
-        [ -n "$g" ] && IPS=$g
-    fi
+    [ -n "$g" ] && IPS=$g
     IPS=$(printf '%s\n' "$IPS" | awk 'NF && !seen[$0]++' | awk '!/:/ { print; next } { v6 = v6 $0 "\n" } END { printf "%s", v6 }')
 }
 
@@ -256,37 +265,66 @@ http_result() {
         "$(pre 'server ' "$(header server)")" "$P_CERT")
 }
 
+# Ports asked in plain HTTP first; the others in HTTPS first
+http_port() { case $1 in 80|8080|8000|8008|8888) return 0 ;; esac; return 1; }
+
 # check_port HOST PORT ADDRESSES: PS (http, nocontent, noconn), and PD; for
-# http also RES and DET
+# http also RES and DET. A port that speaks the other protocol is asked again.
 check_port() {
-    local h=$1 port=$2 addrs=$3 scheme=https
-    probe "$h" "$port" https / "$addrs"
-    if [ "$P_RC" = 35 ] && printf '%s' "$P_ERR" | grep -qiE 'wrong version|packet length|unknown protocol|http request'; then
-        scheme=http; probe "$h" "$port" http / "$addrs"
+    local h=$1 port=$2 addrs=$3 scheme=https rc err tconn
+    http_port "$port" && scheme=http
+    probe "$h" "$port" "$scheme" / "$addrs"
+    if [ -z "$P_CODE" ] || [ "$P_CODE" = 000 ]; then
+        if [ "$scheme" = https ] && [ "$P_RC" = 35 ] &&
+           printf '%s' "$P_ERR" | grep -qiE 'wrong version|packet length|unknown protocol|http request'; then
+            scheme=http; probe "$h" "$port" http / "$addrs"
+        elif [ "$scheme" = http ] && connected && case $P_RC in 1|8|52|56) true ;; *) false ;; esac; then
+            rc=$P_RC err=$P_ERR tconn=$P_TCONN
+            probe "$h" "$port" https / "$addrs"
+            if [ -n "$P_CODE" ] && [ "$P_CODE" != 000 ]; then scheme=https
+            else P_RC=$rc P_ERR=$err P_TCONN=$tconn; fi
+        fi
     fi
     if [ -n "$P_CODE" ] && [ "$P_CODE" != 000 ]; then
         PS=http; http_result "$h" "$addrs" "$port"
-        [ "$scheme" = http ] && DET=$(join '; ' "$DET" "plain HTTP on $port")
+        if http_port "$port"; then [ "$scheme" = https ] && DET=$(join '; ' "$DET" "HTTPS on $port")
+        else [ "$scheme" = http ] && DET=$(join '; ' "$DET" "plain HTTP on $port"); fi
         return
     fi
     case $P_RC in
         7)  PS=noconn
-            if printf '%s' "$P_ERR" | grep -qiE 'no route|unreachable'; then PD="$port unreachable"; else PD="$port refused"; fi ;;
+            if printf '%s' "$P_ERR" | grep -qiE 'no route|unreachable'; then PD=unreachable; else PD=refused; fi ;;
         28) if connected; then PS=nocontent PD="$port: connected, no answer in ${CR_MT}s"
-            else PS=noconn PD="$port timed out"; fi ;;
+            else PS=noconn PD="timed out"; fi ;;
         35) PS=nocontent PD="$port: TLS handshake failed (${P_ERR##*:: })" ;;
         52) PS=nocontent PD="$port: connected, empty reply" ;;
         56) PS=nocontent PD="$port: connection reset after connecting" ;;
         1|8) PS=nocontent PD="$port: the answer is not HTTP (${P_ERR})" ;;
-        *)  if connected; then PS=nocontent; else PS=noconn; fi
-            PD="$port: curl $P_RC ${P_ERR}" ;;
+        *)  if connected; then PS=nocontent PD="$port: curl $P_RC ${P_ERR}"
+            else PS=noconn PD="failed (curl $P_RC)"; fi ;;
     esac
 }
 
-# check_host NAME PORTS PARENT [NOTE]: its row
+# port_bg HOST PORT ADDRESSES, in the background: check_port in its own
+# folder, the outcome left in $W/pPORT.res (shell assignments, %q-quoted)
+port_bg() {
+    local res=$W/p$2.res
+    W=$W/p$2; mkdir -p "$W" || return
+    PS="" PD="" RES="" DET="" P_IP=""
+    check_port "$1" "$2" "$3"
+    printf 'PS=%q PD=%q RES=%q DET=%q P_IP=%q\n' "$PS" "$PD" "$RES" "$DET" "$P_IP" > "$res.tmp" &&
+        mv -f "$res.tmp" "$res"
+}
+ports_http() { local p; for p; do grep -qs '^PS=http ' "$W/p$p.res" && return 0; done; return 1; }
+ports_done() { local p; for p; do [ -f "$W/p$p.res" ] || return 1; done; return 0; }
+
+# check_host NAME PORTS PARENT [NOTE]: its row. Each port starts a second
+# after the one before, or as soon as the ones before have all ended; none
+# starts once one before has answered HTTP. The first port in order that
+# answered HTTP gives the result.
 check_host() {
     local h=$1 ports=$2 parent=$3 notes=${4:-} ip pub="" priv="" targets="" addrs="" n=0 shown port
-    local nc="" nconn="" ncport="" ips_shown
+    local nc="" nconn="" ncport="" ips_shown launched="" i
     if is_ipv4 "$h"; then IPS=$h CNAME="" DNS_ST=""; else resolve "$h"; fi
     if [ -z "$IPS" ]; then row "$h" - - NO_DNS "$(join '; ' "$(dns_why)" "$notes")" "$parent"; return; fi
     for ip in $IPS; do
@@ -306,28 +344,51 @@ check_host() {
         case $ip in *:*) ip="[$ip]" ;; esac
         addrs="$addrs${addrs:+,}$ip"
     done
-    set -- $targets
-    shown=$1; [ $# -gt 1 ] && shown="$1 +$(($# - 1))"
     is_ipv4 "$h" && addrs=""
 
     for port in $(printf '%s' "$ports" | tr ',' ' '); do
-        check_port "$h" "$port" "$addrs"
+        if [ -n "$launched" ]; then
+            i=0
+            while :; do
+                ports_http $launched && break 2
+                ports_done $launched && break
+                [ "$i" -ge 10 ] && break
+                sleep 0.1; i=$((i + 1))
+            done
+        fi
+        port_bg "$h" "$port" "$addrs" &
+        launched="$launched $port"
+    done
+    wait
+
+    set -- $targets
+    shown=$1; [ $# -gt 1 ] && shown="$1 +$(($# - 1))"
+    for port in $launched; do
+        PS=noconn PD="no result" RES="" DET="" P_IP=""
+        [ -f "$W/p$port.res" ] && . "$W/p$port.res"
         case $PS in
             http)
-                [ -n "${P_IP:-}" ] && { shown=$P_IP; [ $# -gt 1 ] && shown="$P_IP +$(($# - 1))"; }
-                row "$h" "$shown" "$port" "$RES" "$(join '; ' "$DET" "$nconn" "$notes")" "$parent"
+                [ -n "$P_IP" ] && { shown=$P_IP; [ $# -gt 1 ] && shown="$P_IP +$(($# - 1))"; }
+                row "$h" "$shown" "$port" "$RES" "$(join '; ' "$DET" "$nc" "$(group_ports "$nconn")" "$notes")" "$parent"
                 return ;;
             nocontent) nc=$(join '; ' "$nc" "$PD"); ncport=${ncport:-$port} ;;
-            noconn)    nconn=$(join ', ' "$nconn" "$PD") ;;
+            *)         nconn="$nconn$PD"$'\t'"$port"$'\n' ;;
         esac
     done
     if [ -n "$nc" ]; then
-        row "$h" "$shown" "$ncport" NO_CONTENT "$(join '; ' "$nc" "$nconn" "$notes")" "$parent"
+        row "$h" "$shown" "$ncport" NO_CONTENT "$(join '; ' "$nc" "$(group_ports "$nconn")" "$notes")" "$parent"
     else
         case "$targets" in *.*) ;; *) notes=$(join '; ' "IPv6 only" "$notes") ;; esac
-        row "$h" "$shown" "$(printf '%s' "$ports" | tr ',' /)" NO_CONNECT "$(join '; ' "$nconn" "port scan suggested (below)" "$notes")" "$parent"
+        port=-; case $ports in *,*) ;; *) port=$ports ;; esac
+        row "$h" "$shown" "$port" NO_CONNECT "$(join '; ' "$(group_ports "$nconn")" "port scan suggested (below)" "$notes")" "$parent"
         printf '%s\n' "$1" >> "$CR_TMP/scan"
     fi
+}
+
+# "timed out<TAB>443" lines → "443, 8443 timed out; 80 refused"
+group_ports() {
+    printf '%s' "$1" | awk -F'\t' 'NF == 2 { if (!($1 in p)) o[++k] = $1; p[$1] = p[$1] (p[$1] != "" ? ", " : "") $2 }
+                                   END { for (i = 1; i <= k; i++) printf "%s%s %s", (i > 1 ? "; " : ""), p[o[i]], o[i] }'
 }
 
 # ─── wildcards ──────────────────────────────────────────────────────────────
@@ -341,55 +402,61 @@ cert_names() {
         openssl x509 -noout -text 2>/dev/null | grep -o 'DNS:[^,]*' | sed 's/^DNS://' | tr -d ' ' | tr 'A-Z' 'a-z'
 }
 
+# check_wildcard PATTERN PORTS: the names are looked for all at once (ctlogs,
+# the parent's certificate, www, a random name), then tested all at once;
+# each test writes its own rows, joined in order at the end
 check_wildcard() {
-    local pat=$1 ports=$2 base re rnd name src n=0 port ip covers="" wdns=no bcname="" sources="" note=""
+    local pat=$1 ports=$2 d=$W base re rnd name why n=0 covers="" wdns=no bcname="" sources="" note="" i j f
     base=$(printf '%s' "$pat" | awk -F. '{ for (i = 1; i <= NF; i++) if (index($i, "*")) l = i
                                           for (i = l + 1; i <= NF; i++) o = o (o ? "." : "") $i; print o }')
     re="^$(printf '%s' "$pat" | sed -e 's/\./\\./g' -e 's/\*/[a-z0-9_-]+/g')\$"
-    : > "$W/cands"
+    rnd=$(printf '%s' "$pat" | sed "s/\*/canreach-$RANDOM$RANDOM/g")
+    : > "$d/cands"
     add() {   # add NAME SOURCE: a real name the wildcard covers, once
         local c; c=$(lower "${1%.}")
         case $c in *\**|'') return ;; esac
         printf '%s\n' "$c" | grep -Eq "$re" || return 0
-        cut -f1 "$W/cands" | grep -qxF "$c" && return 0
-        printf '%s\t%s\n' "$c" "$2" >> "$W/cands"
+        cut -f1 "$d/cands" | grep -qxF "$c" && return 0
+        printf '%s\t%s\n' "$c" "$2" >> "$d/cands"
     }
     if [ -z "$base" ]; then row "$pat" - - NO_DNS "a wildcard needs a domain after it" ""; return; fi
 
     if have ctlogs; then
-        while IFS= read -r name; do add "$name" "ctlogs cache"; done < <(ctlogs -c -d "$base" "$re" </dev/null 2>/dev/null)
-        if [ "$CR_CT_API" = 1 ]; then
-            while IFS= read -r name; do add "$name" ctlogs.dev; done < <(ctlogs -d "$base" "$re" </dev/null 2>/dev/null)
-        fi
+        ( { ctlogs -c -d "$base" "$re" </dev/null 2>/dev/null | awk '{ print $0 "\tctlogs cache" }'
+            [ "$CR_CT_API" = 1 ] && ctlogs -d "$base" "$re" </dev/null 2>/dev/null | awk '{ print $0 "\tctlogs.dev" }'
+          } > "$d/s1" ) &
     fi
-
-    # The parent's certificate, where it answers
-    resolve "$base"
-    bcname=$CNAME
-    for ip in $IPS; do
-        ip_private "$ip" && [ "$CR_PRIVATE" != 1 ] && continue
-        for port in $(printf '%s' "$ports" | tr ',' ' '); do
-            names=$(cert_names "$base" "$port" "$ip")
-            [ -n "$names" ] || continue
-            printf '%s\n' "$names" | grep -qxF "$pat" && covers="$base:$port"
-            while IFS= read -r name; do add "$name" "cert of $base:$port"; done <<< "$names"
-            break 2
-        done
-        break
-    done
-
-    # www, by DNS only
+    (   # the parent's certificate, on the first HTTPS port that shows one
+        W=$d/b; mkdir -p "$W" || exit
+        resolve "$base"; printf '%s' "$CNAME" > "$d/bcname"
+        for ip in $IPS; do
+            ip_private "$ip" && [ "$CR_PRIVATE" != 1 ] && continue
+            for port in $(printf '%s' "$ports" | tr ',' ' '); do
+                http_port "$port" && continue
+                names=$(cert_names "$base" "$port" "$ip")
+                [ -n "$names" ] || continue
+                printf '%s\n' "$names" | grep -qxF "$pat" && printf '%s:%s' "$base" "$port" > "$d/covers"
+                printf '%s\n' "$names" | awk -v s="cert of $base:$port" '{ print $0 "\t" s }' > "$d/s2"
+                break 2
+            done
+            break
+        done ) &
     if printf 'www.%s\n' "$base" | grep -Eq "$re"; then
-        resolve "www.$base"; [ -n "$IPS" ] && add "www.$base" "www, by DNS"
+        ( W=$d/c; mkdir -p "$W" || exit; resolve "www.$base"
+          [ -n "$IPS" ] && printf 'www.%s\twww, by DNS\n' "$base" > "$d/s3" ) &
     fi
+    ( W=$d/r; mkdir -p "$W" || exit; resolve "$rnd"; [ -n "$IPS" ] && : > "$d/wdns" ) &
+    wait
+    for f in s1 s2 s3; do
+        [ -f "$d/$f" ] || continue
+        while IFS=$'\t' read -r name why; do add "$name" "$why"; done < "$d/$f"
+    done
+    [ -f "$d/wdns" ] && wdns=yes
+    [ -s "$d/covers" ] && covers=$(cat "$d/covers")
+    [ -s "$d/bcname" ] && bcname=$(cat "$d/bcname")
 
-    # Wildcard DNS: a random name that resolves
-    rnd=$(printf '%s' "$pat" | sed "s/\*/canreach-$RANDOM$RANDOM/g")
-    resolve "$rnd"
-    [ -n "$IPS" ] && wdns=yes
-
-    n=$(wc -l < "$W/cands" | tr -d ' ')
-    sources=$(cut -f2 "$W/cands" | awk '{ c[$0]++; if (c[$0] == 1) o[++k] = $0 }
+    n=$(wc -l < "$d/cands" | tr -d ' ')
+    sources=$(cut -f2 "$d/cands" | awk '{ c[$0]++; if (c[$0] == 1) o[++k] = $0 }
                                        END { for (i = 1; i <= k; i++) printf "%s%s: %d", (i > 1 ? ", " : ""), o[i], c[o[i]] }')
     [ -n "$covers" ] && note="the certificate of $covers covers it"
     [ -n "$bcname" ] && note=$(join '; ' "$note" "$base cname $bcname")
@@ -404,10 +471,20 @@ check_wildcard() {
     row "$pat" - - WILDCARD "$(join '; ' \
         "$([ "$n" -gt 0 ] && printf '%s name%s found (%s), testing %s' "$n" "$([ "$n" = 1 ] || echo s)" "$sources" "$tested")" \
         "wildcard DNS: $wdns$([ "$wdns" = yes ] && printf ' (a random name, tested too)')" "$note")" ""
-    head -n "$CR_WMAX" "$W/cands" | while IFS=$'\t' read -r name src; do
-        check_host "$name" "$ports" "$pat" "from $src"
+    { head -n "$CR_WMAX" "$d/cands" | awk -F'\t' '{ print $1 "\tfrom " $2 }'
+      [ "$wdns" = yes ] && printf '%s\ta random name: wildcard DNS\n' "$rnd"
+    } > "$d/test"
+    i=0
+    while IFS=$'\t' read -r name why; do
+        i=$((i + 1))
+        ( W=$d/t$i ROWS=$d/rows$i; mkdir -p "$W" || exit; check_host "$name" "$ports" "$pat" "$why" ) &
+    done < "$d/test"
+    wait
+    j=1
+    while [ "$j" -le "$i" ]; do
+        [ -f "$d/rows$j" ] && cat "$d/rows$j" >> "$ROWS"
+        j=$((j + 1))
     done
-    [ "$wdns" = yes ] && check_host "$rnd" "$ports" "$pat" "a random name: wildcard DNS"
 }
 
 # Worker, run by xargs: --_one INDEX ENTRY → $CR_TMP/rows/INDEX
@@ -444,7 +521,7 @@ WILDCARD    a wildcard: where its names came from; the rows after it test them
 EOF
 }
 
-ports=443,8443 CR_CT=5 jobs=8 CR_WMAX=3 CR_CT_API=0 CR_PRIVATE=0 CR_PROXY=0 format=text outfile="" ask=1
+ports=443,8443,80,8080,4443,9443,8000,8888 CR_CT=5 jobs=16 CR_WMAX=3 CR_CT_API=0 CR_PRIVATE=0 CR_PROXY=0 format=text outfile="" ask=1
 targets=()
 while [ $# -gt 0 ]; do
     case $1 in
@@ -468,7 +545,7 @@ while [ $# -gt 0 ]; do
 done
 [[ "$ports" =~ ^[0-9]+(,[0-9]+)*$ ]] || die "-p: ports separated by commas, such as 443,8443"
 [[ "$CR_CT" =~ ^[1-9][0-9]*$ ]] || die "-t: whole seconds"
-[[ "$jobs" =~ ^[1-9][0-9]*$ ]] && [ "$jobs" -le 32 ] || die "-j: 1 to 32"
+[[ "$jobs" =~ ^[1-9][0-9]*$ ]] && [ "$jobs" -le 64 ] || die "-j: 1 to 64"
 [[ "$CR_WMAX" =~ ^[0-9]+$ ]] || die "-w: a number"
 case $format in text|tsv|csv|md) ;; *) die "-f: text, tsv, csv or md" ;; esac
 [ ${#targets[@]} -gt 0 ] || { [ -t 0 ] && { usage >&2; exit 2; }; targets=(-); }

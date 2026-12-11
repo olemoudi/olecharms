@@ -216,6 +216,11 @@ class H(BaseHTTPRequestHandler):
             return self.send(200, {"plan": "free", "monthly_limit": 10000, "used": 3, "remaining": 9997,
                                    "resets_at": "2027-01-01T00:00:00Z", "hourly_limit": 100, "hourly_used": 3})
         if u.path == "/v1/hosts/busy.es": return self.send(429, {"error": "hourly limit"})
+        if u.path == "/v1/hosts/flaky.es":
+            if q.get("after"): return self.send(502, {"error": "bad gateway"})
+            return self.send(200, {"hosts": [{"host": "a.flaky.es", "certs": 1}], "has_next": True, "next_cursor": "p2"})
+        if u.path == "/v1/hosts/loop.es":
+            return self.send(200, {"hosts": [{"host": "a.loop.es", "certs": 1}], "has_next": True, "next_cursor": "same"})
         if u.path != "/v1/hosts/bbva.es": return self.send(200, {"hosts": [], "has_next": False, "next_cursor": ""})
         after = q.get("after", [None])[0]
         if after and not auth: return self.send(403, {"error": "paging needs a key"})
@@ -282,6 +287,19 @@ out=$(CTLOGS_API_KEY=spentkey12345 "$L/ctlogs" -f 'jira.*bbva\.es' 2>&1)
 chk "no credits left: anonymous, page 1"    bash -c 'grep -q "no credits left" <<< "$1" && grep -qx jira.bbva.es <<< "$1" && ! grep -q JIRA.pre <<< "$1"' _ "$out"
 out=$("$L/ctlogs" --usage 2>&1)
 chk "--usage: credits left"                 grep -q "9997 left of 10000" <<< "$out"
+out=$("$L/ctlogs" -f -d flaky.es '.' 2>&1); rc=$?
+chk "a page failing after page 1: what came is kept, cached partial, exit 3" bash -c '[ "$2" = 3 ] && grep -qx a.flaky.es <<< "$1" && grep -q "page 2 failed (HTTP 502: bad gateway)" <<< "$1" && grep -q "complete=no" "$3"' _ "$out" "$rc" "$H/.cache/ctlogs/recent/flaky.es.tsv"
+n0=$(reqs); out=$("$L/ctlogs" -f -n 0 -d loop.es '.' 2>&1)
+chk "a cursor that does not move: stops (-n 0 spends no more)" bash -c 'grep -q "same cursor again" <<< "$1" && [ $(( $(wc -l < "$3" | tr -d " ") - $2 )) -le 2 ]' _ "$out" "$n0" "$SB/ctlogs.log"
+printf 'verbose\nfail\n' > "$H/.curlrc"
+out=$("$L/ctlogs" -f -d bbva.es '^web' 2>&1)
+chk "~/.curlrc ignored: no key printed, a page still read" bash -c '! grep -q goodkey12345 <<< "$1" && grep -qx web.bbva.es <<< "$1"' _ "$out"
+rm -f "$H/.curlrc"
+printf 'a.broken.es\t1\t\t\n' > "$H/.cache/ctlogs/recent/broken.es.tsv"
+out=$("$L/ctlogs" --cached 2>&1; "$L/ctlogs" -d broken.es 'a' </dev/null 2>&1)
+chk "a cache without its header: no arithmetic error" bash -c '! grep -qi "syntax error" <<< "$1" && grep -q "^broken.es" <<< "$1"' _ "$out"
+out=$(for i in 1 2 3 4 5 6 7 8; do "$L/ctlogs" -f -d bbva.es '^web' >/dev/null 2>"$SB/race.$i" & done; wait; cat "$SB"/race.*)
+chk "runs at the same time: each its own temporary file" bash -c '! grep -q "could not write" <<< "$1" && grep -q "complete=yes" "$2" && [ "$(grep -vc "^#" "$2")" = 6 ]' _ "$out" "$C"
 out=$("$L/ctlogs" 'jira.*' 2>&1)
 chk "no domain in the regex: asks for -d"   grep -q "name it with -d" <<< "$out"
 echo badkey12345 > "$K"
@@ -291,8 +309,10 @@ kill "$api_pid" 2>/dev/null; unset CTLOGS_API
 
 echo "== 9. canreach (local servers, .invalid names, a ctlogs cache)"
 cat > "$SB/canreach-srv.py" <<'EOF'
-import os, socket, ssl, sys, threading
+import os, socket, ssl, sys, threading, time
+from socketserver import ThreadingMixIn
 from http.server import BaseHTTPRequestHandler, HTTPServer
+class TS(ThreadingMixIn, HTTPServer): daemon_threads = True
 class H(BaseHTTPRequestHandler):
     def log_message(self, *a): pass
     def send(self, code, body=b"", **hdr):
@@ -302,6 +322,9 @@ class H(BaseHTTPRequestHandler):
     def do_GET(self):
         k = self.server.kind
         open(sys.argv[1] + ".hits", "a").write(k + "\n")
+        try: self.do_kind(k)
+        except (BrokenPipeError, ConnectionResetError): pass
+    def do_kind(self, k):
         if k == "auth": self.send(401, b"no", WWW_Authenticate='Basic realm="intranet"')
         elif k == "away": self.send(302, Location="https://elsewhere.example.net/start")
         elif k == "login":
@@ -310,9 +333,13 @@ class H(BaseHTTPRequestHandler):
         elif k == "empty": self.send(200, b"")
         elif k == "tls": self.send(200, b"<title>Secure</title>", Content_Type="text/html")
         elif k == "hangup": self.connection.shutdown(socket.SHUT_RDWR)
+        elif k == "slow": time.sleep(30)
+        elif k == "big": self.send(200, b"<title>Huge</title>" + b"x" * (2 * 1024 * 1024), Content_Type="text/html")
+    def do_CONNECT(self):
+        self.send(503, b"<title>ERROR: The requested URL could not be retrieved</title>")
 ports = {}
-for kind in ["auth", "away", "login", "empty", "tls", "hangup"]:
-    s = HTTPServer(("127.0.0.1", 0), H); s.kind = kind
+for kind in ["auth", "away", "login", "empty", "tls", "hangup", "slow", "big", "proxy"]:
+    s = TS(("127.0.0.1", 0), H); s.kind = kind
     if kind == "tls":
         ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER); ctx.load_cert_chain(sys.argv[2], sys.argv[3])
         s.socket = ctx.wrap_socket(s.socket, server_side=True)
@@ -328,7 +355,7 @@ for _ in 1 2 3 4 5 6 7 8 9 10; do [ -s "$SB/cr.ports" ] && break; sleep 0.2; don
 eval "$(cat "$SB/cr.ports")"
 chk "canreach linked"                       test "$(readlink "$L/canreach")" = "$B/canreach"
 ip=127.0.0.1
-out=$("$L/canreach" --private -t 2 -f tsv "$ip:$P_auth,$ip:$P_away,$ip:$P_login" "$ip:$P_empty" "$ip:$P_tls,$ip:$P_hangup,$ip:1" 2>"$SB/cr.err" </dev/null)
+out=$("$L/canreach" --all --private -t 2 -f tsv "$ip:$P_auth,$ip:$P_away,$ip:$P_login" "$ip:$P_empty" "$ip:$P_tls,$ip:$P_hangup,$ip:1" 2>"$SB/cr.err" </dev/null)
 row_of() { grep "^$ip	[^	]*	$1	" <<< "$out"; }
 chk "401: HTTP_401 with the auth scheme"    bash -c 'grep -q "	HTTP_401	.*auth Basic realm=\"intranet\"" <<< "$1"' _ "$(row_of "$P_auth")"
 chk "plain HTTP on a TLS port: retried as http" bash -c 'grep -q "plain HTTP on" <<< "$1"' _ "$(row_of "$P_auth")"
@@ -340,15 +367,20 @@ chk "connected, nothing back: NO_CONTENT"   bash -c 'grep -q "	NO_CONTENT	.*empt
 chk "refused: NO_CONNECT"                   bash -c 'grep -q "	NO_CONNECT	1 refused" <<< "$1"' _ "$(row_of 1)"
 chk "the input's order kept"                test "$(cut -f3 <<< "$out" | tail -n +2 | tr '\n' ' ')" = "$P_auth $P_away $P_login $P_empty $P_tls $P_hangup 1 "
 chk "a port scan suggested, not run"        grep -q "^NO_CONNECT: .*nmap .* 127.0.0.1$" "$SB/cr.err"
+out=$("$L/canreach" --private -t 2 -f tsv "$ip:$P_auth,$ip:$P_hangup,$ip:1,nope.invalid" 2>"$SB/cr.err" </dev/null)
+chk "by default only what connected: HTTP, or connected with nothing usable" bash -c '[ "$(cut -f4 <<< "$1" | tail -n +2 | tr "\n" " ")" = "HTTP_401 NO_CONTENT " ]' _ "$out"
+chk "the counts cover all; how many not shown" bash -c 'grep -q "^4 checked: " "$1" && grep -q "^2 not shown, no connection .*--all shows them" "$1"' _ "$SB/cr.err"
+out=$("$L/canreach" -t 2 nope.invalid 2>&1 </dev/null)
+chk "nothing connected: no empty table"     bash -c '! grep -q "^HOST" <<< "$1" && grep -q "^1 not shown" <<< "$1"' _ "$out"
 : > "$SB/cr.ports.hits"
 out=$("$L/canreach" --private -t 2 -f tsv -p "$P_tls,$P_auth" "$ip" 2>/dev/null </dev/null)
 chk "an answer on the first port: no request to the next" bash -c 'grep -q "	$2	OK	" <<< "$1" && ! grep -q auth "$3"' _ "$out" "$P_tls" "$SB/cr.ports.hits"
 out=$("$L/canreach" --private -t 2 -f tsv -p "1,$P_hangup,$P_auth" "$ip" 2>/dev/null </dev/null)
 chk "ports in order: the first that answers HTTP, what the others did" bash -c 'grep -q "	$3	HTTP_401	401; .*$2: connected, empty reply; 1 refused" <<< "$1"' _ "$out" "$P_hangup" "$P_auth"
-out=$("$L/canreach" --private -t 2 -f tsv -p 1,2,3 "$ip" 2>/dev/null </dev/null)
+out=$("$L/canreach" -a --private -t 2 -f tsv -p 1,2,3 "$ip" 2>/dev/null </dev/null)
 chk "no port answers: grouped, no port column" bash -c 'grep -q "	-	NO_CONNECT	1, 2, 3 refused" <<< "$1"' _ "$out"
 printf '# a comment\nhttps://User@Nope.Invalid./path\nbad host!\n10.1.2.3 , 10.1.2.3\nlocalhost\n' > "$SB/hosts.txt"
-out=$("$L/canreach" -t 2 "$SB/hosts.txt" 2>"$SB/cr.err" </dev/null)
+out=$("$L/canreach" -all -t 2 "$SB/hosts.txt" 2>"$SB/cr.err" </dev/null)
 chk "a file: URLs cut to the host, duplicates once" bash -c 'grep -q "^nope.invalid  .*NO_DNS" <<< "$1" && [ "$(grep -c "^10.1.2.3 " <<< "$1")" = 1 ]' _ "$out"
 chk "private addresses: PRIVATE_IP, not probed" bash -c 'grep -q "^10.1.2.3 .*PRIVATE_IP" <<< "$1" && grep -q "^localhost .*PRIVATE_IP" <<< "$1"' _ "$out"
 chk "what is not a hostname: skipped, said" grep -q "skipped, not hostnames: .*host!" "$SB/cr.err"
@@ -357,16 +389,56 @@ out=$(echo "$ip:$P_auth" | "$L/canreach" --private -f csv 2>/dev/null)
 chk "stdin; csv quotes what needs it"       grep -q '^127.0.0.1,127.0.0.1,[0-9]*,HTTP_401,"401; auth Basic realm=""intranet""; .*plain HTTP on [0-9]*"$' <<< "$out"
 "$L/canreach" --private -o "$SB/cr.md" "$ip:$P_tls" >/dev/null 2>&1 </dev/null
 chk "-o: saved, the format from the extension" bash -c 'head -n 2 "$1" | tail -n 1 | grep -q "^|---|" && grep -q "| OK |" "$1"' _ "$SB/cr.md"
-out=$(cd "$SB" && { sleep 2; printf 'saved.tsv\n'; } | script -qc "$L/canreach -t 2 10.9.9.9" /dev/null 2>&1 | tr -d '\r')
+out=$(cd "$SB" && { sleep 2; printf 'saved.tsv\n'; } | script -qc "$L/canreach --all -t 2 10.9.9.9" /dev/null 2>&1 | tr -d '\r')
 chk "a terminal: asks, and saves"           bash -c 'grep -q "Save the table" <<< "$1" && grep -q "^10.9.9.9	10.9.9.9	-	PRIVATE_IP" "$2"' _ "$out" "$SB/saved.tsv"
-(cd "$SB" && { sleep 2; printf 'excel\n'; } | CANREACH_CSV_SEP=';' script -qc "$L/canreach -t 2 10.9.9.9,$ip:$P_auth" /dev/null >/dev/null 2>&1)
+(cd "$SB" && { sleep 2; printf 'excel\n'; } | CANREACH_CSV_SEP=';' script -qc "$L/canreach --all -t 2 10.9.9.9,$ip:$P_auth" /dev/null >/dev/null 2>&1)
 chk "a name without extension: a CSV for Excel (BOM, CRLF, its separator)" bash -c 'head -c 3 "$1" | od -An -tx1 | grep -q "ef bb bf" && grep -q "^10.9.9.9;10.9.9.9;-;PRIVATE_IP;only private addresses: 10.9.9.9.$" "$1" && [ "$(grep -c $'"'"'\r$'"'"' "$1")" = 3 ]' _ "$SB/excel.csv"
 CANREACH_CSV_SEP=, "$L/canreach" -n --private -o "$SB/c.csv" "$ip:$P_auth" >/dev/null 2>&1 </dev/null
 chk "-o: separator from CANREACH_CSV_SEP; quoted where needed" grep -q '^127.0.0.1,127.0.0.1,[0-9]*,HTTP_401,"401; auth Basic realm=""intranet""; ' "$SB/c.csv"
 mkdir -p "$H/.cache/ctlogs/recent"
 printf '# fetched=%s pages=1 complete=yes\na.canreach.invalid\t1\t2026-01-01\t2026-01-02\n*.canreach.invalid\t1\t2026-01-01\t2026-01-02\nb.x.canreach.invalid\t1\t2026-01-01\t2026-01-02\nc.canreach.invalid\t1\t2026-01-01\t2026-01-02\n' "$(date +%s)" > "$H/.cache/ctlogs/recent/canreach.invalid.tsv"
-out=$(PATH="$L:$PATH" "$L/canreach" -t 2 -w 1 -f tsv '*.canreach.invalid' 2>/dev/null </dev/null)
+out=$(PATH="$L:$PATH" "$L/canreach" -t 2 -w 1 -f tsv '*.canreach.invalid' 2>"$SB/cr.err" </dev/null)
+chk "by default a wildcard none of whose names connect is not shown" bash -c '[ "$1" = "$(printf "HOST\tIP\tPORT\tRESULT\tDETAIL")" ] && grep -q "^1 not shown" "$2"' _ "$out" "$SB/cr.err"
+out=$(PATH="$L:$PATH" "$L/canreach" --all -t 2 -w 1 -f tsv '*.canreach.invalid' 2>/dev/null </dev/null)
 chk "a wildcard: names from the ctlogs cache, -w of them tested" bash -c 'grep -q "^\*.canreach.invalid	-	-	WILDCARD	2 names found (ctlogs cache: 2), testing 1; wildcard DNS: no" <<< "$1" && grep -q "^a.canreach.invalid	.*NO_DNS	for \*.canreach.invalid" <<< "$1" && ! grep -q "^c.canreach" <<< "$1"' _ "$out"
+out=$(PATH="$L:$PATH" "$L/ctlogs" -c -l -d canreach.invalid '^a\.' 2>/dev/null | "$L/canreach" --all -t 2 -f tsv 2>/dev/null)
+chk "ctlogs -l | canreach: the hostnames only, not the counts and dates" bash -c '[ "$(cut -f1,4 <<< "$1" | tail -n +2 | tr "\t\n" ": ")" = "a.canreach.invalid:NO_DNS " ]' _ "$out"
+out=$(PATH="$L:$PATH" "$L/canreach" --all -t 2 -w 1 -f tsv '*.canreach.invalid,a.canreach.invalid' 2>/dev/null </dev/null)
+chk "a wildcard's names in the list: not tested twice, others instead" bash -c 'grep -q "	WILDCARD	2 names found (ctlogs cache: 2), 1 in the list already, testing 1 other;" <<< "$1" && grep -q "^c.canreach.invalid	.*for \*.canreach.invalid" <<< "$1" && [ "$(grep -c "^a.canreach.invalid	" <<< "$1")" = 1 ]' _ "$out"
+out=$(PATH="$L:$PATH" "$L/canreach" --all -t 2 -f tsv '*.canreach.invalid,a.canreach.invalid,c.canreach.invalid' 2>/dev/null </dev/null)
+chk "all of them in the list: none tested under the wildcard" bash -c 'grep -q "all in the list already" <<< "$1" && [ "$(grep -c "canreach.invalid	" <<< "$1")" = 3 ]' _ "$out"
+cp "$B/canreach" "$SB/cr-copy"; chmod -x "$SB/cr-copy"
+out=$(cd "$SB" && bash cr-copy --all -f tsv nope.invalid 2>/dev/null </dev/null)
+chk "run as 'bash canreach', no exec bit: its workers are this very script" grep -q "^nope.invalid	-	-	NO_DNS" <<< "$out"
+"$L/canreach" --all --private -j 1 -t 1 -f tsv -p "$P_slow" "$ip,nope.invalid" > "$SB/cr.out" 2>/dev/null </dev/null & crp=$!
+for _ in 1 2 3 4 5 6 7 8 9 10; do pgrep -f '^[^ ]*bash [^ ]*canreach --_one 1 ' >/dev/null && break; sleep 0.2; done
+pkill -KILL -f '^[^ ]*bash [^ ]*canreach --_one 1 '
+wait "$crp"; rc=$?
+chk "a check that dies: an ERROR row, the others go on, exit 1" bash -c '[ "$2" = 1 ] && grep -q "^127.0.0.1	-	-	ERROR	not checked" "$1" && grep -q "^nope.invalid	-	-	NO_DNS" "$1"' _ "$SB/cr.out" "$rc"
+mkdir -p "$SB/crtmp"
+( set -m; TMPDIR=$SB/crtmp "$L/canreach" --all --private -t 5 -p "$P_slow" "$ip" >/dev/null 2>&1 </dev/null & pg=$!
+  sleep 2; kill -INT -- "-$pg"; wait "$pg" )
+sleep 1
+chk "Ctrl-C: every worker and curl stopped, the temporary folder gone" bash -c '! pgrep -f "canreach --_on[e]" >/dev/null && ! pgrep -f "cur[l] .*:$1" >/dev/null && [ -z "$(ls "$2")" ]' _ "$P_slow" "$SB/crtmp"
+printf '\357\273\277nope1.invalid\r\nnope2.invalid\r\n' > "$SB/bom.txt"
+out=$("$L/canreach" --all -f tsv "$SB/bom.txt" 2>&1 </dev/null)
+chk "a file that starts with a BOM: its first name kept" bash -c 'grep -q "^nope1.invalid	" <<< "$1" && ! grep -q skipped <<< "$1"' _ "$out"
+out=$(PATH="$L:$PATH" "$L/canreach" --all -t 2 -w all -f tsv '*.canreach.invalid' 2>/dev/null </dev/null)
+chk "-w all: every name found"              grep -q "	WILDCARD	2 names found (ctlogs cache: 2), testing 2;" <<< "$out"
+if perl -MSocket=:addrinfo -e 1 2>/dev/null; then
+    out=$(CANREACH_RESOLVER=perl "$L/canreach" --all -f tsv localhost 2>/dev/null </dev/null)
+    chk "without getent (macOS): the system's resolver through perl" grep -q "^localhost	127.0.0.1	-	PRIVATE_IP" <<< "$out"
+fi
+printf 'location\nverbose\n' > "$H/.curlrc"
+out=$("$L/canreach" --private -f tsv "$ip:$P_away" 2>/dev/null </dev/null)
+rm -f "$H/.curlrc"
+chk "~/.curlrc ignored: a redirect is not followed" grep -q "	REDIRECT	302 → https://elsewhere.example.net/start" <<< "$out"
+out=$("$L/canreach" --private -f tsv "$ip:$P_big" 2>/dev/null </dev/null)
+chk "a body over 1 MiB: OK, not empty"      grep -q "	OK	200, a body over 1 MiB" <<< "$out"
+out=$(env -u no_proxy -u NO_PROXY https_proxy="http://127.0.0.1:$P_proxy" "$L/canreach" --all --private --proxy -f tsv -p 443 "$ip" 2>/dev/null </dev/null)
+chk "--proxy: a refused CONNECT is no connection" grep -q "	NO_CONNECT	443 refused by the proxy (503)" <<< "$out"
+"$L/canreach" --private -o "$SB/no-such-dir/x.csv" "$ip:$P_tls" >/dev/null 2>&1 </dev/null; rc=$?
+chk "-o that cannot be written: exit 1"     test "$rc" = 1
 kill "$srv_pid" 2>/dev/null
 
 echo; echo "RESULT: $pass passed, $fail failed"

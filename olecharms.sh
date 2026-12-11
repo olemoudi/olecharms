@@ -5139,7 +5139,7 @@ agents_text() {
     [ "$(readlink "$BIN_DIR/ctlogs" 2>/dev/null)" = "$SCRIPT_DIR/bin/ctlogs" ] &&
         echo "- \`ctlogs '<regex>'\` lists hostnames from Certificate Transparency logs (ctlogs.dev); each page costs the user an API credit, so try \`ctlogs -c '<regex>'\` (the local cache, free) first. Without a working key it goes on anonymously with the first page only: tell the user to run \`ctlogs --key\` rather than looking for a key."
     [ "$(readlink "$BIN_DIR/canreach" 2>/dev/null)" = "$SCRIPT_DIR/bin/canreach" ] &&
-        echo "- \`canreach <file|fqdn,fqdn>\` checks whether hostnames are reachable from this connection (DNS, private IPs, web ports, redirects, wildcards); \`-n -f tsv\` for a plain table. It never scans ports: suggest the scan it prints instead of running one."
+        echo "- \`canreach <file|fqdn,fqdn>\` checks whether hostnames are reachable from this connection (DNS, private IPs, web ports, redirects, wildcards); \`-n -f tsv\` for a plain table; it shows only the hostnames that connected unless \`--all\`. It never scans ports: suggest the scan it prints instead of running one."
     check_command rg && tools+=("\`rg\`")
     { check_command fd || check_command fdfind; } && tools+=("\`fd\`")
     check_command ag && tools+=("\`ag\`")

@@ -54,6 +54,9 @@ whether to use the cache or spend credits (without a terminal it uses the
 cache; -f asks the API). A refused key, or no credits left: it goes on
 without a key, like the website (first page of 100 hostnames only).
 
+Exit status: 0 something matched, 1 nothing did (or an error), 3 a page
+failed after others came (what came is printed, and cached as partial).
+
 The API key is kept in ${KEY_FILE/#$HOME/\~} (CTLOGS_API_KEY wins).
 Get one at $DASHBOARD
 EOF
@@ -124,13 +127,14 @@ read_key_masked() {
 # curl); key $2, or none (anonymous). The key goes to curl on stdin, never on
 # its command line, where any user could read it in ps. Sets HTTP (status
 # code); the body is in $TMP/body. ${args[@]+...}: bash before 4.4 (macOS
-# ships 3.2) calls an empty "${args[@]}" unbound under set -u.
+# ships 3.2) calls an empty "${args[@]}" unbound under set -u. -q, first:
+# never ~/.curlrc (its "verbose" would print the key, "fail" hide a 401).
 api_get() {
     local path=$1 key=$2 a args=()
     shift 2
     for a in "$@"; do args+=(--data-urlencode "$a"); done
     HTTP=$({ [ -z "$key" ] || printf 'header = "Authorization: Bearer %s"\n' "$key"; } |
-        curl -sS -G -K - --max-time 60 -o "$TMP/body" -D "$TMP/headers" \
+        curl -q -sS -G -K - --max-time 60 -o "$TMP/body" -D "$TMP/headers" \
              -w '%{http_code}' -A ctlogs-cli ${args[@]+"${args[@]}"} "$API$path") || HTTP=000
 }
 
@@ -157,8 +161,9 @@ fail_http() {
 save_key() {
     local key=$1
     mkdir -p "${KEY_FILE%/*}" || die "could not create ${KEY_FILE%/*}"
-    ( umask 077; printf '%s\n' "$key" > "$KEY_FILE.tmp" ) && mv -f "$KEY_FILE.tmp" "$KEY_FILE" ||
-        die "could not write $KEY_FILE"
+    local t
+    t=$(umask 077; mktemp "$KEY_FILE.XXXXXX") && printf '%s\n' "$key" > "$t" && mv -f "$t" "$KEY_FILE" ||
+        { rm -f "${t:-}"; die "could not write $KEY_FILE"; }
     chmod 600 "$KEY_FILE" 2>/dev/null
     note "key saved in $KEY_FILE"
 }
@@ -240,10 +245,15 @@ domain_from_regex() {
 
 cache_file() { printf '%s/%s/%s.tsv\n' "$CACHE_DIR" "$1" "$2"; }
 cache_meta() { sed -n "1s/^# .*$2=\([^ ]*\).*/\1/p" "$1"; }
+# When the list was fetched (epoch); 0 when the header is missing or damaged
+cache_fetched() {
+    local v; v=$(cache_meta "$1" fetched)
+    case $v in ''|*[!0-9]*) echo 0 ;; *) echo "$v" ;; esac
+}
 
 # "5h ago", "2d ago"
 age_of() {
-    local s=$(( $(date +%s) - $(cache_meta "$1" fetched) ))
+    local s=$(( $(date +%s) - $(cache_fetched "$1") ))
     if [ "$s" -lt 3600 ]; then echo "$((s / 60))m ago"
     elif [ "$s" -lt 172800 ]; then echo "$((s / 3600))h ago"
     else echo "$((s / 86400))d ago"; fi
@@ -258,8 +268,10 @@ describe_cache() {
 
 # Keeps $TMP/rows (this search) for domain $1 in window $2; pages $3,
 # complete $4. A partial list is merged into what was there (new rows win).
+# Written to a file of its own and moved into place: two runs at once (two
+# terminals, canreach --ct) never leave half a file marked complete.
 cache_save() {
-    local f
+    local f t=""
     f=$(cache_file "$2" "$1")
     ( umask 077; mkdir -p "${f%/*}" ) || { note "could not create ${f%/*}; not cached"; return 0; }
     {
@@ -269,8 +281,8 @@ cache_save() {
         else
             { cat "$TMP/rows"; grep -v '^#' "$f"; } | awk -F'\t' '!seen[$1]++'
         fi
-    } > "$TMP/cache" && ( umask 077; cp "$TMP/cache" "$f.tmp" ) && mv -f "$f.tmp" "$f" ||
-        note "could not write $f; not cached"
+    } > "$TMP/cache" && t=$(umask 077; mktemp "$f.XXXXXX") && cp "$TMP/cache" "$t" && mv -f "$t" "$f" ||
+        { [ -n "$t" ] && rm -f "$t"; note "could not write $f; not cached"; }
 }
 
 # The cache for domain $1 (window $2): its own file, or the complete one of
@@ -387,7 +399,7 @@ valid_domain "$domain" || die "cannot tell which domain to search from '$re'; na
 
 # ─── a recent search of the same domain: ask before spending credits ───────
 if [ "$force" = 0 ] && cf=$(cache_find "$domain" "$cwin") &&
-   [ $(( $(date +%s) - $(cache_meta "$cf" fetched) )) -lt "$FRESH_SECONDS" ]; then
+   [ $(( $(date +%s) - $(cache_fetched "$cf") )) -lt "$FRESH_SECONDS" ]; then
     if [ -t 0 ] && [ -t 2 ]; then
         f_name=${cf##*/}; f_name=${f_name%.tsv}
         [ "$f_name" = "$domain" ] && f_name="" || f_name=" of $f_name"
@@ -415,8 +427,16 @@ drop_key() {
     KEY=""
 }
 
+# A page that fails after others came: stop there, keep and cache what came
+# (partial), exit 3
+page_failed() {
+    local msg; msg=$(api_error)
+    note "page $((n + 1)) failed (${1:-HTTP $HTTP${msg:+: $msg}}); keeping the $n page$([ "$n" = 1 ] || echo s) already read"
+    partial=1 more=1
+}
+
 : > "$TMP/rows"
-n=0 found=0 cursor="" more=0 anon_stop=0
+n=0 found=0 cursor="" prev="" more=0 anon_stop=0 partial=0
 while :; do
     if [ -n "$cursor" ]; then api_get "$path" "$KEY" "after=$cursor"; else api_get "$path" "$KEY"; fi
     if [ -n "$KEY" ]; then
@@ -428,17 +448,29 @@ while :; do
     if [ -z "$KEY" ] && [ "$HTTP" = 403 ] && [ -n "$cursor" ]; then
         anon_stop=1; more=1; break                  # anonymous: page 1 only
     fi
-    [ "$HTTP" = 200 ] || fail_http
-    n=$((n + 1))
+    if [ "$HTTP" != 200 ]; then
+        [ "$n" -gt 0 ] || fail_http
+        page_failed; break
+    fi
     # /v1/hosts rows: host, certs, first_seen, last_seen;
     # /v1/hosts-history rows: name, first_seen, last_not_after
-    jq -r '.hosts[]? | [(.host // .name), (.certs // ""), (.first_seen // ""),
-                        (.last_seen // .last_not_after // "")] | @tsv' "$TMP/body" > "$TMP/page" ||
-        die "unexpected answer from $API"
+    if ! jq -r '.hosts[]? | [(.host // .name), (.certs // ""), (.first_seen // ""),
+                        (.last_seen // .last_not_after // "")] | @tsv' "$TMP/body" > "$TMP/page"; then
+        [ "$n" -gt 0 ] || die "unexpected answer from $API"
+        page_failed "an answer that is not JSON"; break
+    fi
+    n=$((n + 1))
     cat "$TMP/page" >> "$TMP/rows"
     filter_rows < "$TMP/page" | tee -a "$TMP/out"
+    prev=$cursor
     cursor=$(jq -r 'if .has_next then .next_cursor // "" else "" end' "$TMP/body")
     [ -n "$cursor" ] || break
+    # A server that hands back the same cursor, or pages with nothing on
+    # them, would have -n 0 spend credits forever
+    if [ "$cursor" = "$prev" ] || [ ! -s "$TMP/page" ]; then
+        note "the API gave $([ ! -s "$TMP/page" ] && echo "an empty page" || echo "the same cursor again") but says there is more; stopping"
+        more=1; break
+    fi
     if [ -z "$KEY" ]; then anon_stop=1; more=1; break; fi
     if [ "$pages" -gt 0 ] && [ "$n" -ge "$pages" ]; then more=1; break; fi
 done
@@ -448,10 +480,13 @@ total=$(wc -l < "$TMP/rows" | tr -d ' ')
 note "$found of $total hostnames under $domain match ($n page$([ "$n" = 1 ] || echo s), $window)"
 if [ "$anon_stop" = 1 ]; then
     note "without a key only the first page is served; there are more (a key: $DASHBOARD)"
+elif [ "$partial" = 1 ]; then
+    note "the list is incomplete: run it again later (the pages read are cached as partial)"
 elif [ "$more" = 1 ]; then
     note "stopped after $n pages; there are more (-n 0 for all, -d for a narrower domain)"
 fi
-if [ "$found" -gt 0 ] && [ "$save" = 1 ]; then
+if [ "$total" -gt 0 ] && [ "$save" = 1 ] && { [ "$found" -gt 0 ] || [ "$partial" = 1 ]; }; then
     cache_save "$domain" "$cwin" "$n" "$([ "$more" = 1 ] && echo no || echo yes)"
 fi
+[ "$partial" = 1 ] && exit 3
 [ "$found" -gt 0 ]

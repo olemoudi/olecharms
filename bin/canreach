@@ -40,17 +40,19 @@ usage() {
 Usage: canreach [options] TARGET...
 
 A TARGET is a file (one hostname a line; commas, spaces, # comments and URLs
-are fine), a hostname, or hostnames separated by commas. - or a pipe: stdin.
+are fine; a line with tabs: its first column), a hostname, or hostnames separated by commas. - or a pipe: stdin.
   canreach hosts.txt
   canreach portal.example.com
   canreach 'a.example.com,b.example.com,*.dev.example.com'
   canreach api.example.com:9443          only that port
+  ctlogs example.com | canreach          every name Certificate Transparency
+                                         logs know under example.com
 
 Options:
   -p PORTS   ports to try, in order (default 443,8443,80,8080,4443,9443,8000,8888)
   -t SECS    connection timeout (default 5; a whole request: 3 times that)
   -j N       hostnames checked at a time (default 16, at most 64)
-  -w N       names to test for each wildcard (default 3)
+  -w N       names to test for each wildcard (default 3; all: every one)
   --ct       for wildcards, also ask ctlogs.dev (spends ctlogs credits;
              by default only its local cache is read, which is free)
   --private  probe private addresses too (on a VPN, say)
@@ -58,15 +60,18 @@ Options:
   -f FORMAT  text (default), tsv, csv or md (a Markdown table)
   -o FILE    save the table to FILE too: CSV for Excel, or .txt .tsv .md
   -n         do not ask whether to save the table
+  -a, --all  every hostname: also NO_DNS, PRIVATE_IP and NO_CONNECT (by
+             default only those that connected are shown: OK, REDIRECT,
+             HTTP_nnn, NO_CONTENT; the counts below the table cover all)
 
 At a terminal, canreach asks at the end whether to save the table: a CSV that
 Excel opens with a double click (UTF-8 with BOM, CRLF, and Excel's list
 separator: ; where the decimal mark is a comma, as in Spain; on WSL, the one
 Windows uses). CANREACH_CSV_SEP sets the separator.
 
-Results: OK, REDIRECT, HTTP_nnn, NO_CONTENT, NO_CONNECT, PRIVATE_IP, NO_DNS;
-WILDCARD heads the names found for a wildcard. canreach --help-results
-explains each.
+Results: OK, REDIRECT, HTTP_nnn, NO_CONTENT (shown by default), NO_CONNECT,
+PRIVATE_IP, NO_DNS (with --all); WILDCARD heads the names found for a
+wildcard. canreach --help-results explains each.
 EOF
 }
 
@@ -125,9 +130,10 @@ row() {
 }
 
 # resolve NAME: IPS (IPv4 first, one a line), CNAME (the last target of the
-# chain), DNS_ST (NOERROR, NXDOMAIN, SERVFAIL... TIMEOUT). getent asks what
-# programs ask (/etc/hosts, a VPN's DNS); dig, at the same time, tells why
-# nothing came back.
+# chain), DNS_ST (NOERROR, NXDOMAIN, SERVFAIL... TIMEOUT). The system's
+# resolver says what programs see (/etc/hosts, a VPN's DNS, macOS' scoped
+# resolvers): getent, or perl's getaddrinfo where there is none (macOS).
+# dig, at the same time, tells why nothing came back.
 resolve() {
     local h=$1 out="" g="" df="" dpid=""
     IPS="" CNAME="" DNS_ST=""
@@ -135,7 +141,13 @@ resolve() {
         dig +time=3 +tries=2 +noall +comments +answer "$h" A "$h" AAAA > "$df" 2>/dev/null &
         dpid=$!
     fi
-    [ "$CR_GETENT" = 1 ] && g=$(run_to 10 getent ahosts "$h" 2>/dev/null | awk '{ print $1 }')
+    case $CR_SYSRES in
+        getent) g=$(run_to 10 getent ahosts "$h" 2>/dev/null | awk '{ print $1 }') ;;
+        perl)   g=$(run_to 10 perl -MSocket=:addrinfo,SOCK_STREAM -e '
+                    my ($e, @r) = getaddrinfo($ARGV[0], "", { socktype => SOCK_STREAM }); exit 1 if $e;
+                    for (@r) { my ($x, $ip) = getnameinfo($_->{addr}, NI_NUMERICHOST, NIx_NOSERV); print "$ip\n" unless $x }
+                ' "$h" 2>/dev/null) ;;
+    esac
     if [ -n "$dpid" ]; then
         wait "$dpid"; out=$(cat "$df"); rm -f "$df"
         DNS_ST=$(printf '%s\n' "$out" | sed -n 's/.*status: \([A-Z]*\).*/\1/p' | head -n 1)
@@ -169,22 +181,25 @@ probe() {
     probe_once "$@" -k
 }
 
-# probe_once ... [-k]: sets P_CODE P_IP P_REDIR P_SIZE P_CTYPE P_TCONN P_RC
-# P_ERR; the body and headers are in $W/body and $W/hdr. \037 separates the
+# probe_once ... [-k]: sets P_CODE P_IP P_REDIR P_SIZE P_CTYPE P_TCONN
+# P_CONNECT (the proxy's answer to CONNECT, with --proxy) P_RC P_ERR; the body
+# and headers are in $W/body and $W/hdr. -q, first: never ~/.curlrc (its
+# "location" would follow redirects to other hosts). Bodies stop at 1 MiB
+# (curl 63): enough for the title. \037 separates the
 # fields: read merges runs of a whitespace IFS, and empty fields would shift.
 probe_once() {
     local h=$1 port=$2 scheme=$3 path=$4 addrs=$5 out hostpart=$1 args=()
     [ -n "${6:-}" ] && args+=("$6")
     case $h in *:*) hostpart="[$h]" ;; esac
     [ -n "$addrs" ] && args+=(--resolve "$h:$port:$addrs")
-    [ "$CR_PROXY" = 1 ] || args+=(--noproxy '*')
+    if [ "$CR_PROXY" = 1 ]; then args+=(--proxytunnel); else args+=(--noproxy '*'); fi
     : > "$W/body"; : > "$W/hdr"
-    out=$(curl -sS --proto =http,https -A "$UA" --connect-timeout "$CR_CT" --max-time "$CR_MT" \
+    out=$(curl -q -sS --proto =http,https -A "$UA" --connect-timeout "$CR_CT" --max-time "$CR_MT" \
               --max-filesize 1048576 -o "$W/body" -D "$W/hdr" \
-              -w $'%{http_code}\037%{remote_ip}\037%{redirect_url}\037%{size_download}\037%{content_type}\037%{time_connect}' \
+              -w $'%{http_code}\037%{remote_ip}\037%{redirect_url}\037%{size_download}\037%{content_type}\037%{time_connect}\037%{http_connect}' \
               ${args[@]+"${args[@]}"} "$scheme://$hostpart:$port$path" 2>"$W/err")
     P_RC=$?
-    IFS=$'\037' read -r P_CODE P_IP P_REDIR P_SIZE P_CTYPE P_TCONN <<< "$out"
+    IFS=$'\037' read -r P_CODE P_IP P_REDIR P_SIZE P_CTYPE P_TCONN P_CONNECT <<< "$out"
     P_ERR=$(head -n 1 "$W/err" | sed 's/^curl: ([0-9]*) //' | tr -d '\r\t')
 }
 connected() { awk -v t="${P_TCONN:-0}" 'BEGIN { exit !(t > 0) }'; }
@@ -249,7 +264,9 @@ http_result() {
     ctype=${P_CTYPE%%;*}
     case $P_CODE in
         2??)
-            if [ "${P_SIZE:-0}" = 0 ]; then
+            if [ "$P_RC" = 63 ]; then
+                RES=OK; extra="$P_CODE, a body over 1 MiB (not read whole)"
+            elif [ "${P_SIZE:-0}" = 0 ]; then
                 RES=NO_CONTENT; extra="$P_CODE with an empty body"
             elif [ "$(LC_ALL=C tr -d '\000' < "$W/body" | wc -c | tr -d ' ')" != "$(wc -c < "$W/body" | tr -d ' ')" ] &&
                  case $ctype in ''|text/*) true ;; *) false ;; esac; then
@@ -285,6 +302,15 @@ check_port() {
             else P_RC=$rc P_ERR=$err P_TCONN=$tconn; fi
         fi
     fi
+    # Through a proxy: one that would not open the tunnel says nothing of
+    # the host, and its own error page is no answer from it
+    if [ "$CR_PROXY" = 1 ]; then
+        case ${P_CONNECT:-000} in
+            000|2??) ;;
+            *) PS=noconn PD="refused by the proxy ($P_CONNECT)"; return ;;
+        esac
+        case $P_RC in 5|7) PS=noconn PD="proxy unreachable"; return ;; esac
+    fi
     if [ -n "$P_CODE" ] && [ "$P_CODE" != 000 ]; then
         PS=http; http_result "$h" "$addrs" "$port"
         if http_port "$port"; then [ "$scheme" = https ] && DET=$(join '; ' "$DET" "HTTPS on $port")
@@ -312,6 +338,7 @@ port_bg() {
     W=$W/p$2; mkdir -p "$W" || return
     PS="" PD="" RES="" DET="" P_IP=""
     check_port "$1" "$2" "$3"
+    [ "$CR_PROXY" = 1 ] && P_IP=""   # the proxy's address, not the host's
     printf 'PS=%q PD=%q RES=%q DET=%q P_IP=%q\n' "$PS" "$PD" "$RES" "$DET" "$P_IP" > "$res.tmp" &&
         mv -f "$res.tmp" "$res"
 }
@@ -467,11 +494,21 @@ check_wildcard() {
         row "$pat" - - NO_DNS "$(join '; ' "wildcard: no names found (no wildcard DNS, none in the certificate or the ctlogs cache)" "$note" "$hint")" ""
         return
     fi
-    local tested=$n; [ "$tested" -gt "$CR_WMAX" ] && tested=$CR_WMAX
-    row "$pat" - - WILDCARD "$(join '; ' \
-        "$([ "$n" -gt 0 ] && printf '%s name%s found (%s), testing %s' "$n" "$([ "$n" = 1 ] || echo s)" "$sources" "$tested")" \
+    # Names that are in the list as well get their own row: test others
+    cut -d: -f1 "$CR_TMP/entries" > "$d/inlist"
+    awk -F'\t' 'NR == FNR { l[$1] = 1; next } !($1 in l)' "$d/inlist" "$d/cands" > "$d/others"
+    local others listed tested found=""
+    others=$(wc -l < "$d/others" | tr -d ' '); listed=$((n - others))
+    tested=$others; [ "$tested" -gt "$CR_WMAX" ] && tested=$CR_WMAX
+    if [ "$n" -gt 0 ]; then
+        found=$(printf '%s name%s found (%s)' "$n" "$([ "$n" = 1 ] || echo s)" "$sources")
+        if [ "$listed" = 0 ]; then found="$found, testing $tested"
+        elif [ "$others" = 0 ]; then found="$found, all in the list already"
+        else found="$found, $listed in the list already, testing $tested other$([ "$tested" = 1 ] || echo s)"; fi
+    fi
+    row "$pat" - - WILDCARD "$(join '; ' "$found" \
         "wildcard DNS: $wdns$([ "$wdns" = yes ] && printf ' (a random name, tested too)')" "$note")" ""
-    { head -n "$CR_WMAX" "$d/cands" | awk -F'\t' '{ print $1 "\tfrom " $2 }'
+    { head -n "$CR_WMAX" "$d/others" | awk -F'\t' '{ print $1 "\tfrom " $2 }'
       [ "$wdns" = yes ] && printf '%s\ta random name: wildcard DNS\n' "$rnd"
     } > "$d/test"
     i=0
@@ -518,10 +555,11 @@ NO_CONNECT  no port tried accepted a connection (refused: the host answered;
 PRIVATE_IP  only addresses not routable on the internet (--private probes them)
 NO_DNS      NXDOMAIN, no A/AAAA, a dangling CNAME, or no DNS answer
 WILDCARD    a wildcard: where its names came from; the rows after it test them
+ERROR       the check of that hostname failed (canreach exits 1)
 EOF
 }
 
-ports=443,8443,80,8080,4443,9443,8000,8888 CR_CT=5 jobs=16 CR_WMAX=3 CR_CT_API=0 CR_PRIVATE=0 CR_PROXY=0 format=text outfile="" ask=1
+ports=443,8443,80,8080,4443,9443,8000,8888 CR_CT=5 jobs=16 CR_WMAX=3 CR_CT_API=0 CR_PRIVATE=0 CR_PROXY=0 format=text outfile="" ask=1 all=0
 targets=()
 while [ $# -gt 0 ]; do
     case $1 in
@@ -534,6 +572,7 @@ while [ $# -gt 0 ]; do
         -f) format=${2:-}; shift 2 || die "-f needs a format" ;;
         -o) outfile=${2:-}; shift 2 || die "-o needs a file" ;;
         -n|--no-ask) ask=0; shift ;;
+        -a|-all|--all) all=1; shift ;;
         --ct)      CR_CT_API=1; shift ;;
         --private) CR_PRIVATE=1; shift ;;
         --proxy)   CR_PROXY=1; shift ;;
@@ -546,22 +585,34 @@ done
 [[ "$ports" =~ ^[0-9]+(,[0-9]+)*$ ]] || die "-p: ports separated by commas, such as 443,8443"
 [[ "$CR_CT" =~ ^[1-9][0-9]*$ ]] || die "-t: whole seconds"
 [[ "$jobs" =~ ^[1-9][0-9]*$ ]] && [ "$jobs" -le 64 ] || die "-j: 1 to 64"
-[[ "$CR_WMAX" =~ ^[0-9]+$ ]] || die "-w: a number"
+case $CR_WMAX in all|ALL) CR_WMAX=999999 ;; esac
+[[ "$CR_WMAX" =~ ^[0-9]+$ ]] || die "-w: a number, or all"
 case $format in text|tsv|csv|md) ;; *) die "-f: text, tsv, csv or md" ;; esac
 [ ${#targets[@]} -gt 0 ] || { [ -t 0 ] && { usage >&2; exit 2; }; targets=(-); }
 
 have curl || die "needs curl"
-CR_DIG=0 CR_GETENT=0
+CR_DIG=0 CR_SYSRES=""
 have dig && CR_DIG=1
-have getent && CR_GETENT=1
-[ "$CR_DIG$CR_GETENT" != 00 ] || die "needs dig (dnsutils, bind-tools) or getent to resolve names"
+if have getent; then CR_SYSRES=getent
+elif perl -MSocket=:addrinfo -e 1 2>/dev/null; then CR_SYSRES=perl; fi
+# CANREACH_RESOLVER=perl|dig: another way to resolve (for tests)
+case ${CANREACH_RESOLVER:-} in perl) CR_SYSRES=perl ;; dig) CR_SYSRES="" ;; esac
+[ -n "$CR_SYSRES" ] || [ "$CR_DIG" = 1 ] || die "needs getent, perl or dig to resolve names"
 CR_MT=$((CR_CT * 3))
 
 CR_TMP=$(mktemp -d "${TMPDIR:-/tmp}/canreach.XXXXXX") || die "could not create a temporary folder"
 mkdir -p "$CR_TMP/rows"
 xpid=""
 trap 'rm -rf "$CR_TMP"' EXIT
-trap '[ -n "$xpid" ] && kill "$xpid" 2>/dev/null; printf "\n" >&2; exit 130' INT TERM
+stop_workers() {
+    [ -n "$xpid" ] || return 0
+    kill -TERM -- "-$xpid" 2>/dev/null
+    sleep 0.3
+    kill -KILL -- "-$xpid" 2>/dev/null
+    wait "$xpid" 2>/dev/null
+    xpid=""
+}
+trap 'stop_workers; printf "\n" >&2; exit 130' INT TERM
 
 # An entry as canreach checks it: lower case, no scheme, user, path or final
 # dot; host:port kept; .example.com means *.example.com. Empty when it is not
@@ -580,9 +631,13 @@ normalize() {
 }
 
 : > "$CR_TMP/entries"; skipped=""
+# A line with tabs counts only for its first column: ctlogs -l (and a pasted
+# spreadsheet) put counts and dates after the hostname. A UTF-8 BOM at the
+# start (Excel's "CSV UTF-8", Notepad) is dropped.
+BOM=$(printf '\357\273\277')
 add_text() {
     local t e
-    for t in $(sed 's/#.*//' | tr ',\r' '  '); do
+    for t in $(tr -d '\r' | LC_ALL=C sed -e "1s/^$BOM//" -e 's/#.*//' | cut -f1 | tr ',' ' '); do
         e=$(normalize "$t")
         if [ -z "$e" ]; then skipped="$skipped $t"; continue; fi
         grep -qxF "$e" "$CR_TMP/entries" || printf '%s\n' "$e" >> "$CR_TMP/entries"
@@ -603,12 +658,23 @@ total=$(wc -l < "$CR_TMP/entries" | tr -d ' ')
 
 # ─── run ────────────────────────────────────────────────────────────────────
 
+# This very script, run by bash: not another canreach found on PATH, and
+# whether or not it has its exec bit
 SELF=$0
-case $SELF in */*) ;; *) SELF=$(command -v "$SELF") ;; esac
+case $SELF in
+    */*) ;;
+    *) if [ -f "$SELF" ]; then SELF=$PWD/$SELF; else SELF=$(command -v "$SELF"); fi ;;
+esac
 # The workers' settings (CR_CT is the timeout; --ct is CR_CT_API)
-export CR_TMP CR_PORTS=$ports CR_CT CR_MT CR_WMAX CR_CT_API CR_PRIVATE CR_PROXY CR_DIG CR_GETENT
-awk '{ print NR, $0 }' "$CR_TMP/entries" | xargs -n 2 -P "$jobs" "$SELF" --_one &
+export CR_TMP CR_PORTS=$ports CR_CT CR_MT CR_WMAX CR_CT_API CR_PRIVATE CR_PROXY CR_DIG CR_SYSRES
+# xargs in a process group of its own (set -m), so that Ctrl-C can stop it
+# and every worker under it: a background job of a script ignores SIGINT.
+# A worker that fails or is killed must not stop xargs: the wrapper's exit 0.
+awk '{ print NR, $0 }' "$CR_TMP/entries" > "$CR_TMP/jobs"
+set -m
+xargs -n 2 -P "$jobs" "$BASH" -c '"$@"; exit 0' canreach-worker "$BASH" "$SELF" --_one < "$CR_TMP/jobs" &
 xpid=$!
+set +m
 if [ -t 2 ]; then
     while kill -0 "$xpid" 2>/dev/null; do
         done_n=$(ls "$CR_TMP/rows" | grep -vc '\.part$')
@@ -619,9 +685,15 @@ if [ -t 2 ]; then
 fi
 wait "$xpid"; xpid=""
 
-i=1
+# A hostname whose check left no rows (the worker failed or was killed) is
+# an ERROR row, and canreach exits 1: none goes missing in silence
+rc=0 i=1
 while [ "$i" -le "$total" ]; do
-    [ -f "$CR_TMP/rows/$i" ] && cat "$CR_TMP/rows/$i"
+    if [ -f "$CR_TMP/rows/$i" ]; then cat "$CR_TMP/rows/$i"
+    else
+        printf '%s\t-\t-\tERROR\tnot checked: its check failed\t\n' "$(sed -n "${i}p" "$CR_TMP/entries")"
+        rc=1
+    fi
     i=$((i + 1))
 done > "$CR_TMP/table"
 
@@ -693,11 +765,27 @@ render() {
     }'
 }
 
-# Below the table: the counts and the port scans suggested (never run)
+# The rows to show: without --all, only the hostnames that connected (an
+# HTTP answer, whatever its status, or a TCP/TLS connection that gave nothing
+# usable), and a wildcard's row when one of its names did; ERROR always
+shown_rows() {
+    if [ "$all" = 1 ]; then cat "$CR_TMP/table"; return; fi
+    awk -F'\t' '
+        function connected(r) { return r == "OK" || r == "REDIRECT" || r == "NO_CONTENT" || r ~ /^HTTP_/ || r == "ERROR" }
+        { line[NR] = $0; host[NR] = $1; res[NR] = $4; parent[NR] = $6
+          if ($6 != "" && connected($4)) live[$6] = 1 }
+        END { for (i = 1; i <= NR; i++)
+                  if (res[i] == "WILDCARD" ? live[host[i]] : connected(res[i])) print line[i] }' "$CR_TMP/table"
+}
+
+# Below the table: the counts (of every hostname, shown or not) and the port
+# scans suggested (never run)
 footer() {
-    local counts scan
+    local counts scan hidden
     counts=$(cut -f4 "$CR_TMP/table" | grep -v '^WILDCARD$' | sort | uniq -c | sort -rn | awk '{ printf "%s%s %s", (NR > 1 ? ", " : ""), $1, $2 }')
+    hidden=$(( $(cut -f4 "$CR_TMP/table" | grep -vcx WILDCARD) - $(cut -f4 "$CR_TMP/shown" | grep -vcx WILDCARD) ))
     printf '%s checked: %s\n' "$(cut -f4 "$CR_TMP/table" | grep -vc '^WILDCARD$')" "$counts"
+    [ "$hidden" -gt 0 ] && printf '%s not shown, no connection (NO_DNS, PRIVATE_IP, NO_CONNECT): --all shows them\n' "$hidden"
     if [ -s "$CR_TMP/scan" ]; then
         scan=$(sort -u "$CR_TMP/scan" | tr '\n' ' ' | sed 's/ $//')
         printf 'NO_CONNECT: a port scan could tell more (not run): %s %s\n' "$SCAN_CMD" "$scan"
@@ -706,8 +794,13 @@ footer() {
 
 color=0
 [ "$format" = text ] && [ -t 1 ] && [ -z "${NO_COLOR:-}" ] && color=1
-render "$format" "$color" < "$CR_TMP/table"
+shown_rows > "$CR_TMP/shown"
+# Nothing to show: no empty table at a terminal, and nothing to save
+if [ -s "$CR_TMP/shown" ] || [ "$format" != text ] || [ "$all" = 1 ]; then
+    render "$format" "$color" < "$CR_TMP/shown"
+fi
 footer >&2
+[ -s "$CR_TMP/shown" ] || ask=0
 
 # Save: -o, or asked at a terminal. A CSV for Excel unless the name ends in
 # .txt, .tsv or .md.
@@ -716,9 +809,9 @@ save() {
     case $f in *.tsv) fmt=tsv ;; *.md) fmt=md ;; *.txt) fmt=text ;; esac
     [ "$fmt" = csv ] && xsep=$(excel_sep)
     {
-        render "$fmt" 0 "$xsep" < "$CR_TMP/table"
+        render "$fmt" 0 "$xsep" < "$CR_TMP/shown"
         if [ "$fmt" = text ]; then echo; footer; fi
-    } > "$f" || { note "could not write $f"; return 1; }
+    } > "$f" || { note "could not write $f"; rc=1; return 1; }
     win=""
     grep -qi microsoft /proc/version 2>/dev/null && have wslpath && win=$(wslpath -w "$f" 2>/dev/null)
     note "saved in $f${win:+ ($win)}$([ "$fmt" = csv ] && printf ', for Excel (separator %s)' "$([ "$xsep" = $'\t' ] && echo tab || echo "$xsep")")"
@@ -739,4 +832,4 @@ elif [ "$ask" = 1 ] && [ -t 1 ] && [ -t 2 ] && { : </dev/tty; } 2>/dev/null; the
             else save "$ans"; fi ;;
     esac
 fi
-exit 0
+exit "$rc"

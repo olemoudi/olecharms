@@ -51,8 +51,9 @@ wt feature-x            # a git worktree per task or agent; wt rm feature-x
 pwd | copy              # the clipboard, the same on Linux, macOS, WSL and over SSH
 ctlogs 'jira.*bbva\.es' # hostnames in Certificate Transparency logs (asks for an API key once)
 ctlogs -c 'jira'        # the same, from what earlier searches cached: no credits
-canreach hosts.txt      # which hostnames this connection reaches: DNS, private IP, web ports, redirects
+canreach hosts.txt      # the hostnames this connection reaches (web ports, redirects); --all: every one
 canreach 'a.example.com,*.example.com'  # a list, wildcards too (names from certificates, ctlogs)
+ctlogs example.com | canreach            # every name CT logs know under example.com, checked
 ```
 
 On macOS, `olecharms macvim` installs MacVim in `~/Applications` (no admin

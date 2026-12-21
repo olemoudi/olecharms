@@ -441,5 +441,21 @@ chk "--proxy: a refused CONNECT is no connection" grep -q "	NO_CONNECT	443 refus
 chk "-o that cannot be written: exit 1"     test "$rc" = 1
 kill "$srv_pid" 2>/dev/null
 
+echo "== ~/bin and its subfolders on PATH"
+mkdir -p "$H/bin/my tool/bin" "$H/bin/repo/.git/hooks" "$H/bin/docs"
+for f in "$H/bin/zz-top" "$H/bin/my tool/bin/zz-deep" "$H/bin/my tool/bin/ls" "$H/bin/repo/.git/hooks/zz-hook"; do
+    printf '#!/bin/sh\necho mine\n' > "$f"; chmod +x "$f"
+done
+echo text > "$H/bin/docs/readme"
+lib 'generate_shell_loader' >/dev/null
+for s in bash zsh; do
+    command -v "$s" >/dev/null || continue
+    out=$("$s" -c '. "$1"; . "$1"; command -v zz-top zz-deep zz-hook; command -v ls; echo "PATH=$PATH"' _ "$R/scripts/olecharms-shell.sh" 2>&1)
+    chk "$s: ~/bin and a subfolder's commands found" bash -c 'grep -qxF "$2/bin/zz-top" <<< "$1" && grep -qxF "$2/bin/my tool/bin/zz-deep" <<< "$1"' _ "$out" "$H"
+    chk "$s: a system command is not shadowed" bash -c '! grep -qxF "$2/bin/my tool/bin/ls" <<< "$1"' _ "$out" "$H"
+    chk "$s: hidden and program-less folders left out" bash -c '! grep -q "\.git/hooks\|bin/docs" <<< "$1"' _ "$out"
+    chk "$s: loaded twice, added once" test "$(grep '^PATH=' <<< "$out" | cut -d= -f2- | tr : '\n' | grep -cxF "$H/bin/my tool/bin")" = 1
+done
+
 echo; echo "RESULT: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

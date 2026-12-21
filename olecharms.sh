@@ -100,7 +100,7 @@ MANAGED_PLUGINS_FILE="$OLECHARMS_STATE_DIR/managed-plugins"
 # Shell history kept by olecharms (config shell_history), one file per shell
 HISTORY_DIR="$OLECHARMS_STATE_DIR/history"
 # Stamped into every generated script; `doctor` flags older ones.
-GENERATOR_VERSION=8
+GENERATOR_VERSION=9
 GENERATOR_STAMP="# olecharms-generator:"
 # Marks the plugin copies olecharms owns inside Windows' vimfiles\bundle
 WIN_MANAGED_STAMP=".olecharms-managed"
@@ -853,6 +853,31 @@ case ":$PATH:" in
     *":$HOME/.local/bin:"*) ;;
     *) [ -d "$HOME/.local/bin" ] && PATH="$HOME/.local/bin:$PATH" ;;
 esac
+# Your own programs in ~/bin, subfolders included. ~/bin itself goes first;
+# each folder below it (4 levels) holding an executable goes last, so a
+# script in some checkout there never replaces a system command. Hidden
+# folders (.git, .venv) and node_modules are skipped. A new subfolder is seen
+# by the next shell; a new file in a known one, at once.
+_olecharms_home_bin() {
+    local _olecharms_d
+    [ -d "$HOME/bin" ] || return 0
+    case ":$PATH:" in
+        *":$HOME/bin:"*) ;;
+        *) PATH="$HOME/bin:$PATH" ;;
+    esac
+    while IFS= read -r _olecharms_d; do
+        case "$_olecharms_d" in ""|*:*) continue ;; esac
+        case ":$PATH:" in
+            *":$_olecharms_d:"*) ;;
+            *) PATH="$PATH:$_olecharms_d" ;;
+        esac
+    done <<< "$(command find -L "$HOME/bin" -mindepth 2 -maxdepth 5 \
+        \( -name '.*' -o -name node_modules \) -prune -o \
+        -type f -perm -100 -print 2>/dev/null | command sed 's|/[^/]*$||' | LC_ALL=C command sort -u)"
+    return 0
+}
+_olecharms_home_bin
+unset -f _olecharms_home_bin
 # Interactive shell; at a terminal (with a line editor)
 _olecharms_i="" _olecharms_tty=""
 case $- in *i*) _olecharms_i=1; [ -t 0 ] && _olecharms_tty=1 ;; esac

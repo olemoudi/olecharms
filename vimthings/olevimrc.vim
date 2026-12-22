@@ -243,6 +243,8 @@ if !has('gui_running') && !has('win32') && !s:clip_native && exists('##TextYankP
         endif
         let seq = "\e]52;c;" . b64 . "\x07"
         if !empty($TMUX)
+            " tmux drops this unless allow-passthrough is on; 3.2+ can copy itself
+            call system('tmux load-buffer -w - 2>/dev/null', a:text)
             let seq = "\ePtmux;\e" . seq . "\e\\"
         endif
         if exists('*echoraw')

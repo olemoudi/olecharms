@@ -7,7 +7,11 @@ if [ $# -gt 0 ]; then u=$1; else IFS= read -r u; fi
 exec python3 -I -c '
 import sys
 from urllib.parse import urlsplit, parse_qsl, unquote
-p = urlsplit(sys.argv[1].strip())
+try:
+    p = urlsplit(sys.argv[1].strip())
+    p.port
+except ValueError as e:
+    sys.exit(f"url: {e}")
 if not p.scheme and not p.netloc:
     sys.exit("url: not a URL: " + sys.argv[1])
 rows = [("scheme", p.scheme), ("user", unquote(p.username or "")),

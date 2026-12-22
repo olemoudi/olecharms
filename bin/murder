@@ -10,14 +10,14 @@ case "$1" in
     *[!0-9]*)
         [ $# -eq 1 ] || { echo "murder: one text at a time (or PIDs)" >&2; exit 2; }
         pat=$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')
-        user=$(id -un)
+        user=$(id -u)     # not the name: ps cuts long ones; -ww: the whole command line
         # The list first, filtered afterwards: an awk running alongside ps
         # would show up in it, with the text in its arguments
-        list=$(ps -A -o pid= -o user= -o args= 2>/dev/null)
+        list=$(ps -A -ww -o pid= -o uid= -o args= 2>/dev/null)
         matches=$(printf '%s\n' "$list" | awk -v pat="$pat" -v me="$me" -v parent="$parent" -v user="$user" '
             { pid = $1; u = $2; cmd = $0; sub(/^ *[0-9]+ +[^ ]+ +/, "", cmd) }
             pid == me || pid == parent || u != user { next }
-            cmd ~ /^ps -A -o pid= -o user= -o args=/ { next }
+            cmd ~ /^ps -A -ww -o pid=/ { next }
             index(tolower(cmd), pat) && cmd !~ /(^|\/)murder( |$)/ { printf "%s\t%s\n", pid, cmd }')
         [ -n "$matches" ] || { echo "murder: none of your processes matches '$1'" >&2; exit 1; }
         n=$(printf '%s\n' "$matches" | wc -l | tr -d ' ')

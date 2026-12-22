@@ -19,5 +19,6 @@ set -o pipefail  # Fail pipeline if any command in the pipe fails
 
 BOILERPLATE
     chmod u+x "$file" || return
-    "${EDITOR:-vim}" "$file"
+    # As git does: the setting may carry arguments (EDITOR="code -w")
+    sh -c "${EDITOR:-vim} \"\$1\"" mksh "$file"
 }

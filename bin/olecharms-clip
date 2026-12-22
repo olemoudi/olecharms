@@ -54,6 +54,9 @@ osc52_copy() {
     b64=$(base64 < "$1" | tr -d '\n') || die "base64 failed"
     [ "${#b64}" -le 100000 ] || echo "olecharms-clip: large copy (${#b64} bytes encoded); some terminals cut it short" >&2
     if [ -n "${TMUX:-}" ]; then
+        # tmux drops the wrapped sequence unless allow-passthrough is on; from
+        # 3.2 it can do the copy itself
+        tmux load-buffer -w "$1" 2>/dev/null
         seq=$(printf '\033Ptmux;\033\033]52;c;%s\007\033\\' "$b64")
     elif [ "${TERM#screen}" != "$TERM" ]; then
         seq=$(printf '\033P\033]52;c;%s\007\033\\' "$b64")
@@ -65,7 +68,9 @@ osc52_copy() {
 
 do_copy() {
     tmp=$(mktemp "${TMPDIR:-/tmp}/olecharms-clip.XXXXXX") || die "mktemp failed"
-    trap 'rm -f "$tmp"' EXIT
+    tmp16=""
+    trap 'rm -f "$tmp" ${tmp16:+"$tmp16"}' EXIT
+    trap 'exit 130' INT; trap 'exit 143' TERM HUP      # dash runs no EXIT trap on a signal
     cat > "$tmp" || die "could not read the text to copy"
     # One line with its newline: drop the newline
     if [ "$(wc -l < "$tmp" | tr -d ' ')" = 1 ] && [ "$(tail -c 1 "$tmp" | od -An -c | tr -d ' ')" = '\n' ]; then
@@ -81,7 +86,12 @@ do_copy() {
                 win32yank.exe -i --crlf < "$tmp"
             else
                 # clip.exe reads the console code page unless given UTF-16
-                iconv -f UTF-8 -t UTF-16LE < "$tmp" | clip.exe
+                # (first to a file: text that is not UTF-8 would be cut short)
+                tmp16=$(mktemp "${TMPDIR:-/tmp}/olecharms-clip.XXXXXX") || die "mktemp failed"
+                iconv -f UTF-8 -t UTF-16LE < "$tmp" > "$tmp16" 2>/dev/null ||
+                    iconv -f CP1252 -t UTF-16LE < "$tmp" > "$tmp16" 2>/dev/null ||
+                    die "the text is neither UTF-8 nor Windows-1252"
+                clip.exe < "$tmp16"
             fi ;;
         wayland) wl-copy < "$tmp" ;;
         x11)
@@ -103,6 +113,7 @@ do_paste() {
                 have powershell.exe || die "powershell.exe not found"
                 tmp=$(mktemp "${TMPDIR:-/tmp}/olecharms-clip.XXXXXX") || die "mktemp failed"
                 trap 'rm -f "$tmp"' EXIT
+                trap 'exit 130' INT; trap 'exit 143' TERM HUP
                 powershell.exe -NoProfile -NonInteractive -Command \
                     '[Console]::OutputEncoding=[Text.Encoding]::UTF8; Get-Clipboard -Raw' > "$tmp" 2>/dev/null ||
                     die "could not read the Windows clipboard"

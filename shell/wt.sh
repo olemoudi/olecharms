@@ -21,7 +21,11 @@ wt() {
             ;;
         list)
             if [ $# -eq 0 ] && [ -t 0 ] && [ -t 1 ] && command -v fzf >/dev/null 2>&1; then
-                _wt_pick=$(git worktree list | fzf --height=40% --reverse --prompt='worktree> ' | awk '{ print $1 }')
+                _wt_pick=$(git worktree list --porcelain | awk '
+                    /^worktree / { p = substr($0, 10); b = "" }
+                    /^branch /   { b = substr($0, 19) }
+                    /^$/         { print p "\t" b }' |
+                    fzf --height=40% --reverse --prompt='worktree> ' | cut -f1)
                 [ -n "$_wt_pick" ] && cd "$_wt_pick"
             else
                 git worktree list

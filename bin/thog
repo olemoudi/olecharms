@@ -315,7 +315,7 @@ def stop(process):
         try:
             os.killpg(process.pid, sig)
             process.wait(wait)
-        except ProcessLookupError:
+        except (ProcessLookupError, PermissionError):   # macOS: the latter when only zombies are left
             return
         except subprocess.TimeoutExpired:
             continue

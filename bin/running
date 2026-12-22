@@ -3,12 +3,12 @@
 # Usage: running [text]     (case-insensitive; never lists itself)
 pat=$(printf '%s' "${1:-}" | tr '[:upper:]' '[:lower:]')
 me=$$
-list=$(ps -A -o pid= -o user= -o args= 2>/dev/null) || { echo "running: ps failed" >&2; exit 1; }
-user=$(id -un)
+list=$(ps -A -ww -o pid= -o uid= -o user= -o args= 2>/dev/null) || { echo "running: ps failed" >&2; exit 1; }
+user=$(id -u)     # not the name: ps cuts long ones
 printf '%s\n' "$list" | awk -v pat="$pat" -v me="$me" -v user="$user" '
-    { pid = $1; u = $2; cmd = $0; sub(/^ *[0-9]+ +[^ ]+ +/, "", cmd) }
-    pid == me || cmd ~ /^ps -A -o pid= -o user= -o args=/ { next }
+    { pid = $1; u = $2; name = $3; cmd = $0; sub(/^ *[0-9]+ +[^ ]+ +[^ ]+ +/, "", cmd) }
+    pid == me || cmd ~ /^ps -A -ww -o pid=/ { next }
     pat == "" && u != user { next }
     pat != "" && index(tolower(cmd), pat) == 0 { next }
-    { printf "%7s  %-10s %s\n", pid, u, cmd; n++ }
+    { printf "%7s  %-10s %s\n", pid, name, cmd; n++ }
     END { exit (n ? 0 : 1) }'

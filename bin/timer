@@ -23,6 +23,7 @@ notify() {
     fi
     if command -v powershell.exe >/dev/null 2>&1 && grep -qi microsoft /proc/sys/kernel/osrelease 2>/dev/null; then
         local q=${m//\'/\'\'}
+        q=${q//’/’’}; q=${q//‘/‘‘}     # quotes too, for PowerShell
         (cd /mnt/c 2>/dev/null; powershell.exe -NoProfile -NonInteractive -Command "
             [Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] > \$null
             \$x = [Windows.UI.Notifications.ToastNotificationManager]::GetTemplateContent([Windows.UI.Notifications.ToastTemplateType]::ToastText02)

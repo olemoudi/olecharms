@@ -170,6 +170,7 @@ cmd_add() {
     case "$b" in -----BEGIN*) die "the private and public key arguments look swapped" ;; esac
     exists "$name" && die "identity '$name' already exists"
     [ -e "$(key_of "$name")" ] || [ -e "$(pub_of "$name")" ] && die "$(key_of "$name") or its .pubkey already exists"
+    [ $(($# % 2)) -eq 0 ] || die "--email, --name and --gh need a value"
     mkdir -p "$SSH_DIR" && chmod 700 "$SSH_DIR" 2>/dev/null
     (umask 077; cp "$priv" "$(key_of "$name")") || die "copy failed"
     cp "$pub" "$(pub_of "$name")" || die "copy failed"
@@ -192,7 +193,7 @@ cmd_set() {
     put "$1" "$2" "$3"
     # Folders bound to it pick the change up through the generated file
     [ -f "$(gitconfig_of "$1")" ] && write_gitconfig "$1"
-    echo "ssk: $1: $2 ${3:+= $3}${3:-cleared}"
+    echo "ssk: $1: $2 ${3:+= }${3:-cleared}"
     refresh_agents
 }
 

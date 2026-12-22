@@ -52,6 +52,7 @@ pwd | copy              # the clipboard, the same on Linux, macOS, WSL and over 
 ctlogs 'jira.*bbva\.es' # hostnames in Certificate Transparency logs (asks for an API key once)
 ctlogs -c 'jira'        # the same, from what earlier searches cached: no credits
 unquarantine            # macOS: let the programs you downloaded into ~/bin run (or: unquarantine FILE)
+thog ~/work/project     # secrets in a folder (trufflehog, offline, noise filtered); also in results.jsonl
 canreach hosts.txt      # the hostnames this connection reaches (web ports, redirects); --all: every one
 canreach 'a.example.com,*.example.com'  # a list, wildcards too (names from certificates, ctlogs)
 ctlogs example.com | canreach            # every name CT logs know under example.com, checked

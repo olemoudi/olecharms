@@ -1,6 +1,6 @@
 #!/bin/bash
 # The commands in bin/ and their links in ~/.local/bin, trash, running and
-# murder, tryna, timer, jsonformat, url, line, scratch, ctlogs, canreach; tempe and wt; zoxide,
+# murder, tryna, timer, jsonformat, url, line, scratch, ctlogs, canreach, thog; tempe and wt; zoxide,
 # fzf's file lists and mise in the loader; installing mise and tldr's pages.
 . "$(dirname "$0")/lib/sandbox.sh" || exit 1
 H=$SB/home R=$SB/repo B=$SB/repo/bin L=$SB/home/.local/bin
@@ -440,6 +440,57 @@ chk "--proxy: a refused CONNECT is no connection" grep -q "	NO_CONNECT	443 refus
 "$L/canreach" --private -o "$SB/no-such-dir/x.csv" "$ip:$P_tls" >/dev/null 2>&1 </dev/null; rc=$?
 chk "-o that cannot be written: exit 1"     test "$rc" = 1
 kill "$srv_pid" 2>/dev/null
+
+echo "== thog (a fake trufflehog: no download, made-up secrets)"
+D=$SB/thog; mkdir -p "$D/a/sub dir" "$D/a/tests" "$D/run" "$D/fake"
+GH=ghp_u8jzPde0IgxLd6GncfBAepfJBd0Kh8oOOL8d HEX=aabfe228f219e9cb0eb53f16947ccf25
+{ echo one; echo two; printf 'x%.0s' {1..200}; printf ' token="%s" ' "$GH"; printf 'y%.0s' {1..200}; printf '\nfour\nfive\nsix\n'; } > "$D/a/sub dir/long.txt"
+printf 'commit: %s\nbox_token = "%s"\nabcdefghijklmnop%s\n\033[31mred\n' "$HEX" "$HEX" "$HEX" > "$D/a/hex.txt"
+printf 'postgres://user:password@db.corp/x\npostgres://app:j7FAc9QeWJKY40@db.corp/x\n' > "$D/a/db.txt"
+cp "$D/a/db.txt" "$D/a/tests/db.txt"
+cat > "$D/fake/trufflehog" <<'EOF'
+#!/usr/bin/env python3
+import json, os, sys, time
+open(os.environ["SB"] + "/thog/args", "w").write("\n".join(sys.argv[1:] + ["proxy=" + os.environ["https_proxy"]]))
+rules = [a.split("=", 1)[1] for a in sys.argv if a.startswith("--exclude-paths=")]
+open(os.environ["SB"] + "/thog/rules", "w").write(open(rules[0]).read() if rules else "")
+G, H = "ghp_u8jzPde0IgxLd6GncfBAepfJBd0Kh8oOOL8d", "aabfe228f219e9cb0eb53f16947ccf25"
+def out(det, raw, f, line):
+    print(json.dumps({"SourceMetadata": {"Data": {"Filesystem": {"file": f, "line": line}}}, "DetectorName": det, "Verified": False, "Raw": raw}), flush=True)
+out("Github", G, "sub dir/long.txt", 1)          # wrong line on purpose
+out("GitHubOauth2", G, "sub dir/long.txt", 3)    # the same one again
+if os.environ.get("THOG_SLOW"): time.sleep(20)
+for n in (1, 2, 3): out("Box", H if n != 3 else H, "hex.txt", n)
+for f in ("db.txt", "tests/db.txt"):
+    out("Postgres", "postgres://user:password@db.corp/x", f, 1)
+    out("Postgres", "postgres://app:j7FAc9QeWJKY40@db.corp/x", f, 2)
+if not os.environ.get("THOG_DIES"): print(json.dumps({"level": "info-0", "msg": "finished scanning"}), file=sys.stderr)
+EOF
+chmod +x "$D/fake/trufflehog"; export SB
+th() { (cd "$D/run" && PATH="$D/fake:$PATH" "$B/thog" "$@" 2>&1; echo "rc=$?"); }
+out=$(th ../a)
+chk "file:line, with the line corrected"    grep -q '^\.\./a/sub dir/long.txt:3  Github' <<< "$out"
+chk "two lines before and after"            bash -c 'grep -A6 "long.txt:3" <<< "$1" | tail -n +2 | cut -c1-9 | tr "\n" "/" | grep -q "^  1 | one/  2 | two/> 3 | \.\.\./  4 | fou/  5 | fiv/"' _ "$out"
+chk "long lines cut at 120, the candidate in view" bash -c 'l=$(grep "^> 3 | " <<< "$1"); l=${l#> 3 | }; [ ${#l} -le 120 ] && [[ $l == ...*"$2"*... ]]' _ "$out" "$GH"
+chk "one secret, two detectors: once"       test "$(grep -c 'long.txt:3' <<< "$out")" = 1
+chk "a token by name stays; commit, longer text, placeholder and test out" bash -c 'grep -q "hex.txt:2  Box" <<< "$1" && grep -q "/a/db.txt:2 " <<< "$1" && ! grep -qE "hex.txt:[13]  |db.txt:1 |tests/db.txt" <<< "$1"' _ "$out"
+chk "summary, and 1 when something is found" bash -c 'grep -q "^3 possible secrets" <<< "$1" && grep -q "^Left out as noise: " <<< "$1" && grep -q "^rc=1" <<< "$1"' _ "$out"
+chk "results.jsonl here: trufflehog's fields and thog's" bash -c '[ "$(jq -r "[.DetectorName, .Verified, .thog.line] | join(\" \")" "$1" 2>/dev/null | head -n 1)" = "Github false 3" ] || ! command -v jq >/dev/null' _ "$D/run/results.jsonl"
+chk "results.jsonl is private"              test "$(stat -c %a "$D/run/results.jsonl")" = 600
+chk "trufflehog: no verification, no update, no way out" bash -c 'grep -qx -- --no-verification "$1" && grep -qx -- --no-update "$1" && grep -qx "proxy=http://127.0.0.1:9" "$1"' _ "$D/args"
+chk "dependency folders skipped"            grep -q node_modules "$D/rules"
+out=$(th -a ../a)
+chk "-a: everything, nothing skipped"       bash -c 'grep -q "tests/db.txt:1" <<< "$1" && ! grep -q node_modules "$2" && ! grep -q "Left out" <<< "$1"' _ "$out" "$D/rules"
+chk "-a: control characters do not reach the terminal" bash -c '! grep -q "$(printf "\033")" <<< "$1"' _ "$out"
+echo '{"mine": 1}' > "$D/run/results.jsonl"; out=$(th ../a)
+chk "a results.jsonl of yours is not overwritten" bash -c 'grep -q "is not from thog" <<< "$1" && grep -q mine "$2"' _ "$out" "$D/run/results.jsonl"
+rm -f "$D/run/results.jsonl"
+out=$(THOG_DIES=1 th ../a)
+chk "a scan that did not finish says so"    bash -c 'grep -q "did not finish" <<< "$1" && grep -q "^rc=2" <<< "$1"' _ "$out"
+(cd "$D/run" && THOG_SLOW=1 PATH="$D/fake:$PATH" timeout -s INT 3 "$B/thog" ../a > "$D/slow" 2>&1)
+chk "shown and saved while it scans; Ctrl-C keeps them" bash -c 'grep -q "long.txt:3" "$1" && grep -q "(interrupted)" "$1" && [ "$(wc -l < "$2")" = 1 ] && ! pgrep -f "$3/fake/trufflehog" >/dev/null' _ "$D/slow" "$D/run/results.jsonl" "$D"
+out=$(cd "$D/run" && PATH=/usr/bin:/bin "$B/thog" ../a 2>&1)
+chk "no trufflehog: how to install it"      grep -q "olecharms update" <<< "$out"
 
 echo "== ~/bin and its subfolders on PATH"
 mkdir -p "$H/bin/my tool/bin" "$H/bin/repo/.git/hooks" "$H/bin/docs"

@@ -1,0 +1,469 @@
+#!/usr/bin/env python3
+# thog — find secrets in a folder with trufflehog: offline, few false positives
+# Usage: thog [-a] [-o FILE] [folder|file]     (default: the current folder)
+"""Find secrets in a folder and everything below it, with trufflehog.
+
+Nothing leaves this machine: trufflehog runs without verification and without
+its update check and, where the system allows it, with no network at all (an
+empty network namespace on Linux, sandbox-exec on macOS).
+
+Each finding is shown as it is found (file:line, two lines around it) and
+added to results.jsonl in the current folder: trufflehog's own JSON plus a
+"thog" object (absolute file, corrected line, context). That file holds the
+secrets in clear (mode 600): do not commit it.
+
+What is left out, unless -a: dependency folders (node_modules, .venv...), lock
+files, git's objects, binaries; and candidates that look like placeholders,
+hashes, UUIDs, pieces of longer text, keys in test folders, or that have
+nothing around them saying they are a secret. The summary counts them.
+A line with "trufflehog:ignore" is skipped. Git history is not searched.
+"""
+import argparse
+import functools
+import json
+import os
+import re
+import selectors
+import shutil
+import signal
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+from collections import Counter
+from urllib.parse import unquote
+
+WIDTH = 120      # longest piece of a line shown
+AROUND = 2       # lines of context on each side
+MAX_READ = 64 * 1024 * 1024
+
+# Go regexes on the path relative to the scanned folder
+SKIP = r"""
+(^|/)(node_modules|bower_components|\.venv|venv|site-packages|dist-packages|__pycache__|\.tox|\.mypy_cache|\.pytest_cache|\.ruff_cache|\.gradle|\.terraform/providers)(/|$)
+(^|/)(go/pkg/mod|\.cargo/registry|\.npm/_cacache|\.m2/repository)(/|$)
+(^|/)\.git/(objects|index|logs|hooks|refs|packed-refs|lfs|modules/.*/objects)(/|$)
+(^|/)(package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|bun\.lockb?|composer\.lock|Cargo\.lock|Gemfile\.lock|poetry\.lock|Pipfile\.lock|uv\.lock|pdm\.lock|flake\.lock|go\.sum|gradle\.lockfile)$
+(?i)\.(png|jpe?g|gif|webp|ico|bmp|tiff?|svg|woff2?|ttf|otf|eot|mp[34]|mov|avi|mkv|webm|wav|ogg|flac|css\.map|js\.map)$
+"""
+
+# Shapes that are a secret by themselves, whatever surrounds them
+KNOWN = re.compile(
+    r"^(?:(?:AKIA|ASIA|ABIA|ACCA)[A-Z0-9]{16}|gh[pousr]_\w{20,}|github_pat_\w{20,}|gl[a-z]{2,6}-[\w.-]{16,}"
+    r"|[srp]k[_-](?:live|test|proj|ant|or|svcacct)[\w-]{10,}|sk-[\w-]{20,}|xox[a-z]-[\w-]{10,}|xapp-[\w-]{10,}"
+    r"|AIza[\w-]{30,}|ya29\.[\w-]{20,}|GOCSPX-[\w-]{20,}|SG\.[\w.-]{20,}|npm_\w{30,}|pypi-[\w-]{20,}"
+    r"|do[op]_v1_\w{20,}|hv[sbr]\.[\w-]{20,}|hf_\w{20,}|shp[a-z]{2}_\w{20,}|key-[0-9a-f]{32}|AGE-SECRET-KEY-)")
+# word_ or word-word- in front of a long random part with digits
+PREFIXED = re.compile(r"^[A-Za-z][A-Za-z0-9]{1,11}(?:[_-][A-Za-z0-9]{1,8}){0,2}[_.-](?=\w*\d\w*\d)[A-Za-z0-9]{16,}")
+UUID = re.compile(r"^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$", re.I)
+PLACEHOLDER = re.compile(
+    r"example|sample|dummy|placeholder|change[_-]?me|your[_-]|redacted|x{5,}|\*{3,}|\.{3}|0123456789|123456789"
+    r"|abcdefgh|\$\{|\$\(|\{\{|<[a-z_ -]+>|%\(|not[_-]?a?[_-]?real|(?:^|[^a-z0-9])(?:fake|some|test[_-]?only)(?:[_-]|$)", re.I)
+SECRET_WORD = re.compile(r"key|token|secret|passw|pwd|passphrase|auth|cred|bearer|access|signature|webhook|\bpat\b", re.I)
+HASH_WORD = re.compile(
+    r"(?:md5|sha-?\d*|checksum|integrity|digest|commit|revision|\brev|hash|etag|nonce|\biv|fingerprint|uuid|guid|"
+    r"public[_-]?key|\bh1|/blob/|/tree/|/commit/|/raw/)[\"'\]]*\s*[:=/-]?>?\s*[\"']?$|@$", re.I)
+TESTS = re.compile(r"(^|/)(tests?|testing|__tests__|testdata|test[_-]?data|test[_-]?vectors?|fixtures?|spec|specs|mocks?|"
+                   r"__mocks__|selftest|examples?|samples?|recordings|cassettes)(/|$)|_test\.\w+$|(^|/)test_[^/]+$|\.(test|spec)\.\w+$", re.I)
+WEAK_PASSWORD = re.compile(
+    r"^(?:|.|(.)\1+|pass|passwd|pwd|pw|p4ss\w*|root|admin|administrator|guest|postgres|postgresql|mysql|mongo|mongodb|"
+    r"redis|rabbitmq|[a-z]{1,6}|[A-Z]+(?:_[A-Z]+)+|user|username|test|testing|demo|dev|local|default|token|key|hunter2|1234\w*|abc\w*|"
+    r"[a-z_-]*(?:password|passwd|secret|changeme|test|example)[a-z_-]*\d{0,3}|[$%{<\[].*|.*[}>\]])$", re.I)
+FAKE_HOST = re.compile(r"(?:^|\.)(?:example(?:\.\w+)?|invalid|test|domain\.(?:com|tld)|host(?:name)?|server|yourdomain\.\w+)$", re.I)
+USERINFO = re.compile(r"^[a-z][\w+.-]*://([^?#\s]*?)@([^/?#\s@]*)", re.I)
+
+
+@functools.lru_cache(maxsize=4)
+def read_lines(path):
+    """The lines of a text file, or None (compressed, binary, huge, gone)."""
+    try:
+        if os.path.getsize(path) > MAX_READ:
+            return None
+        with open(path, "rb") as f:
+            data = f.read()
+    except OSError:
+        return None
+    if data[:2] in (b"\xff\xfe", b"\xfe\xff"):
+        text = data.decode("utf-16", "replace")
+    elif b"\0" in data[:8192] or data[:2] == b"\x1f\x8b":
+        return None
+    else:
+        text = data.decode("utf-8", "replace")
+    # Only \n counts, as in trufflehog and editors (splitlines splits on more)
+    lines = [ln.rstrip("\r") for ln in text.split("\n")]
+    return lines[:-1] if len(lines) > 1 and not lines[-1] else lines
+
+
+def locate(finding, lines, line):
+    """(line, column, text on that line, last line) of the secret, or None:
+    trufflehog's line is checked, and the nearest match wins."""
+    raw = finding.get("Raw") or ""
+    parts = [str(v) for v in (finding.get("SecretParts") or {}).values()]
+    wanted = [raw.strip("\n").split("\n")[0].rstrip("\r")]
+    wanted += sorted((p for p in parts if "\n" not in p), key=len, reverse=True)
+    for text in wanted:
+        if len(text) < 6:
+            continue
+        hits = [i for i, ln in enumerate(lines) if text in ln]
+        if hits:
+            i = min(hits, key=lambda n: abs(n + 1 - line))
+            last = i
+            if "-----BEGIN" in text and "-----END" not in lines[i]:
+                for j in range(i + 1, min(i + 400, len(lines))):
+                    if "-----END" in lines[j]:
+                        last = j
+                        break
+            return i + 1, lines[i].index(text), text, last + 1
+    return None
+
+
+def noise(finding, rel, lines, spot):
+    """Why this candidate is probably not a secret, or None."""
+    raw = (finding.get("Raw") or "").strip()
+    name = finding.get("DetectorName") or ""
+    in_tests = bool(TESTS.search(rel))
+    if "PRIVATE KEY" in raw or name.startswith("GCP"):
+        if name.startswith("GCP") and PLACEHOLDER.search(raw):
+            return "placeholders"
+        return "keys and credentials of tests" if in_tests else None
+    url = USERINFO.match(raw)
+    if url:
+        user, _, password = url.group(1).partition(":")
+        host = url.group(2).rsplit(":", 1)[0]
+        if WEAK_PASSWORD.match(unquote(password)) or password.lower() == user.lower() or PLACEHOLDER.search(password):
+            return "placeholders"
+        if FAKE_HOST.search(host):
+            return "placeholders"
+        return "keys and credentials of tests" if in_tests else None
+    if PLACEHOLDER.search(raw):
+        return "placeholders"
+    if raw.startswith("eyJ") and raw.count(".") == 2:
+        # jwt.io's own sample is in half the documentation out there
+        if "eyJzdWIiOiIxMjM0NTY3ODkwI" in raw:
+            return "placeholders"
+        return "keys and credentials of tests" if in_tests else None
+
+    before = after = ""
+    if spot:
+        line, col, text, _ = spot
+        before, after = lines[line - 1][:col], lines[line - 1][col + len(text):]
+        # A piece of something longer: base64 data, an identifier
+        if re.search(r"[A-Za-z0-9+/]{12}$", before) or re.match(r"[A-Za-z0-9+/]{12}", after) \
+                or (re.search(r"[A-Za-z0-9]$", before) and not re.search(r"\\[nrt]$", before)) \
+                or re.match(r"[A-Za-z0-9]", after):
+            return "pieces of longer text"
+    if KNOWN.match(raw):
+        return None
+    if "://" in raw:
+        if in_tests:
+            return "keys and credentials of tests"
+        return None if re.search(r"://[^/]+/.{12,}|[?&]\w+=.{12,}", raw) else "nothing around says it is a secret"
+    if not UUID.match(raw) and PREFIXED.match(raw):
+        return None
+
+    # From here on the shape says nothing (32 letters and digits...): the
+    # detector only saw its service's name somewhere near
+    if not (re.search(r"\d", raw) and re.search(r"[A-Za-z]", raw)):
+        return "plain words or numbers"
+    if not spot:
+        return "nothing around says it is a secret"
+    if in_tests:
+        return "keys and credentials of tests"
+    near = before[-80:]
+    if HASH_WORD.search(near):
+        return "hashes and ids"
+    if not re.search(r"\w", re.sub(r"<[^<>]*>", "", near)) and spot[0] > 1:
+        # The name is on the line above (<key>token</key>, then <string>...)
+        near = re.sub(r"<[^<>]*>", "", lines[spot[0] - 2][-80:]).strip() + ": " + re.sub(r"<[^<>]*>", "", near).strip()
+        if HASH_WORD.search(near):
+            return "hashes and ids"
+    service = re.match(r"[A-Z]?[a-z0-9]+|[A-Z]+", name)
+    service = re.escape(service.group(0)) if service and len(service.group(0)) > 2 else r"(?!)"
+    if SECRET_WORD.search(near) and re.search(r"[:=>,(\s\"'`]\s*$", near):
+        return None
+    if re.search(service + r"[\w-]*[\"'\]]*\s*(?::=|=>|[:=])\s*[\"'`]?$", near, re.I) and not UUID.match(raw):
+        return None
+    if raw.isalnum() and re.search(r"https?://[^/\s]*" + service + r"[^/\s]*/[^\s#]*$", near, re.I):
+        return None
+    return "nothing around says it is a secret"
+
+
+def clean(text):
+    """No control characters: a scanned file must not drive the terminal."""
+    return "".join(c if c.isprintable() else " " for c in text.expandtabs(4))
+
+
+def cut(text, start=0, size=0):
+    """At most WIDTH characters of text, keeping text[start:start+size]."""
+    if len(text) <= WIDTH:
+        return text, start, size
+    room = WIDTH - 6
+    left = 0 if start + size <= WIDTH - 3 else max(0, start - max(10, (room - size) // 2))
+    head = "..." if left else ""
+    end = left + WIDTH - len(head)
+    tail = ""
+    if end < len(text):
+        end, tail = end - 3, "..."
+    start = start - left + len(head)
+    size = max(0, min(size, end - left + len(head) - start))
+    return head + text[left:end] + tail, start, size
+
+
+class Screen:
+    def __init__(self):
+        self.color = sys.stdout.isatty() and not os.environ.get("NO_COLOR") and os.environ.get("TERM") != "dumb"
+        self.live = sys.stderr.isatty() and os.environ.get("TERM") != "dumb"
+        self.dirty = False
+
+    def paint(self, code, text):
+        return f"\033[{code}m{text}\033[0m" if self.color and text else text
+
+    def status(self, text):
+        if self.live:
+            sys.stderr.write("\r\033[K" + text)
+            sys.stderr.flush()
+            self.dirty = True
+
+    def wipe(self):
+        if self.dirty:
+            sys.stderr.write("\r\033[K")
+            sys.stderr.flush()
+            self.dirty = False
+
+    def finding(self, finding, shown, line, lines, spot):
+        self.wipe()
+        out = [self.paint("1;36", f"{clean(shown)}:{line}") + "  " + self.paint("33", finding.get("DetectorName") or "?")]
+        if not spot:
+            raw = clean((finding.get("Raw") or "").split("\n")[0])
+            out.append("       " + self.paint("1;31", cut(raw)[0]))
+            out.append(self.paint("2", "       (inside a compressed or encoded file: no context)"))
+        else:
+            first, col, text, last = spot
+            pad = len(str(min(last + AROUND, len(lines))))
+            wanted = list(range(max(1, first - AROUND), min(last + AROUND, len(lines)) + 1))
+            if last - first > 3:
+                wanted = [n for n in wanted if n <= first + 1 or n >= last]
+            previous = None
+            for n in wanted:
+                if previous and n != previous + 1:
+                    out.append(self.paint("2", f"  {'':{pad}} | ... {n - previous - 1} more lines"))
+                previous = n
+                source = lines[n - 1]
+                if n == first:
+                    lead = clean(source[:col])
+                    body, s, size = cut(lead + clean(source[col:]), len(lead), len(clean(text)))
+                    body = body[:s] + self.paint("1;31", body[s:s + size]) + body[s + size:]
+                    out.append(self.paint("1", f"> {n:{pad}} | ") + body)
+                elif first < n <= last:
+                    out.append(self.paint("1", f"> {n:{pad}} | ") + self.paint("31", cut(clean(source))[0]))
+                else:
+                    out.append(self.paint("2", f"  {n:{pad}} | {cut(clean(source))[0]}".rstrip()))
+        print("\n".join(out) + "\n", flush=True)
+
+
+def find_trufflehog():
+    path = shutil.which("trufflehog")
+    if not path:
+        path = os.path.expanduser("~/.local/bin/trufflehog")
+    if os.access(path, os.X_OK):
+        return os.path.abspath(path)
+    sys.exit("thog: trufflehog is not installed. Install it with: olecharms update\n"
+             "      or: mise use -g aqua:trufflesecurity/trufflehog   (macOS, also: brew install trufflehog)")
+
+
+def offline_prefix():
+    """What to run a program with so that it has no network, or None."""
+    if sys.platform == "darwin":
+        tries = [["/usr/bin/sandbox-exec", "-p", "(version 1)(allow default)(deny network*)"]]
+    else:
+        tries = [["unshare", "-rn", "--"]]
+    for prefix in tries:
+        try:
+            if subprocess.run(prefix + ["/usr/bin/true"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                              stderr=subprocess.DEVNULL, timeout=10).returncode == 0:
+                return prefix
+        except (OSError, subprocess.SubprocessError):
+            pass
+    return None
+
+
+def open_results(path):
+    """results.jsonl, new or over an earlier one of thog's; private."""
+    try:
+        st = os.lstat(path)
+    except FileNotFoundError:
+        st = None
+    if st:
+        ours = stat.S_ISREG(st.st_mode) and st.st_size == 0
+        if stat.S_ISREG(st.st_mode) and st.st_size:
+            with open(path, "rb") as f:
+                try:
+                    ours = "thog" in json.loads(f.readline())
+                except (ValueError, TypeError):
+                    ours = False
+        if not ours:
+            sys.exit(f"thog: {path} exists and is not from thog; move it, or choose another with -o FILE")
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    os.fchmod(fd, 0o600)
+    os.ftruncate(fd, 0)
+    return os.fdopen(fd, "w", encoding="utf-8")
+
+
+def stop(process):
+    """End trufflehog and its child; first gently, so it removes its temporary files."""
+    for sig, wait in ((signal.SIGINT, 3), (signal.SIGKILL, 5)):
+        try:
+            os.killpg(process.pid, sig)
+            process.wait(wait)
+        except ProcessLookupError:
+            return
+        except subprocess.TimeoutExpired:
+            continue
+
+
+def main():
+    parser = argparse.ArgumentParser(prog="thog", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter,
+                                     epilog="Exit status: 0 nothing found, 1 something was, 2 an error or an incomplete scan.")
+    parser.add_argument("path", nargs="?", default=".", help="folder (or file) to search; default: the current one")
+    parser.add_argument("-a", "--all", action="store_true", help="show every candidate: no filters, nothing skipped but binaries")
+    parser.add_argument("-o", "--output", default="results.jsonl", metavar="FILE", help="default: results.jsonl here")
+    args = parser.parse_args()
+
+    target = os.path.realpath(args.path)
+    if not os.path.exists(target):
+        sys.exit(f"thog: not found: {args.path}")
+    root, what = (target, ".") if os.path.isdir(target) else (os.path.dirname(target), "./" + os.path.basename(target))
+    trufflehog = find_trufflehog()
+    offline = offline_prefix()
+    screen = Screen()
+    output = os.path.realpath(args.output)
+    here = os.path.realpath(".")
+    command = (offline or []) + [
+        trufflehog, "filesystem", what, "--json", "--no-verification", "--no-update", "--no-verification-cache",
+        "--force-skip-binaries"]
+    if not args.all:
+        command += ["--results=unverified", "--filter-entropy=3"]
+    else:
+        command += ["--results=unverified,unknown,verified,filtered_unverified"]
+    # A second lock where there is no sandbox: proxies that lead nowhere
+    env = dict(os.environ)
+    for name in ("http_proxy", "https_proxy", "all_proxy"):
+        env[name] = env[name.upper()] = "http://127.0.0.1:9"
+    env.pop("no_proxy", None)
+    env.pop("NO_PROXY", None)
+
+    results = open_results(args.output)
+    skip = "" if args.all else SKIP
+    own = os.path.relpath(output, root)
+    if not own.startswith("../"):
+        skip += "\n^" + re.sub(r"([^\w/ -])", r"\\\1", own, flags=re.ASCII) + "$\n" if own.isascii() else ""
+    shown = 0
+    hidden, seen, errors = Counter(), {}, []
+    finished = interrupted = False
+    started = time.monotonic()
+
+    print(screen.paint("1", f"Searching {clean(target)}") + ("" if offline else "\n(no network sandbox here; verification is off all the same)"),
+          file=sys.stderr)
+    with tempfile.NamedTemporaryFile("w", prefix="thog-", suffix=".txt", encoding="utf-8") as rules, results:
+        rules.write(skip)
+        rules.flush()
+        if skip.strip():
+            command.append("--exclude-paths=" + rules.name)
+        process = subprocess.Popen(command, cwd=root, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                   stderr=subprocess.PIPE, start_new_session=True)
+
+        def candidate(data):
+            nonlocal shown
+            try:
+                finding = json.loads(data)
+                where = finding["SourceMetadata"]["Data"]["Filesystem"]
+                rel, line = os.path.normpath(where["file"]), int(where.get("line") or 1)
+            except (ValueError, KeyError, TypeError):
+                return
+            path = os.path.join(root, rel)
+            lines = read_lines(path)
+            spot = locate(finding, lines, line) if lines else None
+            line = spot[0] if spot else line
+            if not args.all:
+                reason = noise(finding, rel, lines, spot)
+                if reason:
+                    hidden[reason] += 1
+                    return
+            # The same text by several detectors or decoders: once
+            raw = finding.get("Raw") or ""
+            known = seen.setdefault((rel, line), [])
+            if any(raw in k or k in raw for k in known):
+                return
+            known.append(raw)
+            finding["thog"] = {
+                "file": path, "line": line,
+                "context": lines[max(0, line - 1 - AROUND):spot[3] + AROUND] if spot else None}
+            results.write(json.dumps(finding, ensure_ascii=False) + "\n")
+            results.flush()
+            shown += 1
+            name = os.path.relpath(path, here)
+            screen.finding(finding, path if name.startswith("../../") else name, line, lines, spot)
+
+        def log(data):
+            nonlocal finished
+            try:
+                entry = json.loads(data)
+            except ValueError:
+                entry = {"level": "error", "msg": data.decode("utf-8", "replace").strip()}
+            if not isinstance(entry, dict):
+                return
+            if entry.get("msg") == "finished scanning":
+                finished = True
+            elif str(entry.get("level", "")).startswith(("error", "fatal")) and entry.get("msg"):
+                errors.append(" ".join(str(entry[k]) for k in ("msg", "path", "error") if entry.get(k)))
+
+        try:
+            selector = selectors.DefaultSelector()
+            for pipe, handle in ((process.stdout, candidate), (process.stderr, log)):
+                selector.register(pipe, selectors.EVENT_READ, [handle, b""])
+            while selector.get_map():
+                for key, _ in selector.select(0.5):
+                    data = os.read(key.fd, 1 << 16)
+                    if not data:
+                        if key.data[1].strip():
+                            key.data[0](key.data[1])
+                        selector.unregister(key.fileobj)
+                        continue
+                    *whole, key.data[1] = (key.data[1] + data).split(b"\n")
+                    for item in whole:
+                        if item.strip():
+                            key.data[0](item)
+                screen.status(f"scanning... {int(time.monotonic() - started)}s, {shown} found, {sum(hidden.values())} left out")
+            process.wait()
+        except KeyboardInterrupt:
+            interrupted = True
+        finally:
+            screen.wipe()
+            stop(process)
+
+    seconds = time.monotonic() - started
+    say = functools.partial(print, file=sys.stderr)
+    say(screen.paint("1", f"{shown} possible secret{'' if shown == 1 else 's'}") + f" in {seconds:.0f}s"
+        + (" (interrupted)" if interrupted else ""))
+    if hidden:
+        say(f"Left out as noise: {sum(hidden.values())} (" + ", ".join(f"{k}: {n}" for k, n in hidden.most_common()) + "); -a shows them")
+    if shown:
+        say(f"Saved in {clean(args.output)}, with the secrets in clear: do not commit or share it")
+    if errors:
+        say(f"trufflehog could not read or scan {len(errors)} thing{'' if len(errors) == 1 else 's'}:")
+        for error in errors[:3]:
+            say("  " + cut(clean(error))[0])
+    if interrupted:
+        return 130
+    if not finished or process.returncode:
+        say("The scan did not finish: there may be more")
+        return 2
+    return 1 if shown else 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except BrokenPipeError:
+        os.dup2(os.open(os.devnull, os.O_WRONLY), 1)
+        sys.exit(141)

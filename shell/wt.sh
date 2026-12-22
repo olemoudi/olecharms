@@ -6,6 +6,7 @@
 wt() {
     local _wt_main _wt_base _wt_name _wt_dir _wt_br _wt_line _wt_pick
     _wt_main=$(git worktree list --porcelain 2>/dev/null | sed -n '1s/^worktree //p')
+    case "${1:-}" in -h|--help|help) _wt_main=${_wt_main:-none} ;; esac     # help works anywhere
     if [ -z "$_wt_main" ]; then
         echo "wt: not inside a git repository" >&2
         return 1
@@ -18,6 +19,12 @@ wt() {
             echo "       wt list       the worktrees of this repository (wt alone: pick one with fzf)"
             echo "       wt root       back to the main checkout"
             echo "       wt prune      forget worktrees whose folder was deleted"
+            echo ""
+            echo "Examples:"
+            echo "  wt login-fix       start (or go back to) a task on its own branch"
+            echo "  wt                 pick another"
+            echo "  wt root            back to the main checkout"
+            echo "  wt rm login-fix    once it is merged"
             ;;
         list)
             if [ $# -eq 0 ] && [ -t 0 ] && [ -t 1 ] && command -v fzf >/dev/null 2>&1; then

@@ -1,9 +1,16 @@
 # mksh — create a new shell script with boilerplate
 mksh() {
-    if [ $# -eq 0 ]; then
-        echo "Usage: mksh <filename>" >&2
-        return 1
-    fi
+    case "${1:-}" in ""|-h|--help)
+        cat <<'EOF'
+Usage: mksh <file>     a new executable bash script with set -euo pipefail, opened in your editor
+
+Examples:
+  mksh backup.sh
+  mksh ~/bin/deploy              folders are created if missing
+  EDITOR='code -w' mksh x.sh     in another editor
+EOF
+        [ -n "${1:-}" ]; return ;;
+    esac
     local file="$1"
     if [ -e "$file" ]; then
         echo "mksh: file already exists: $file" >&2

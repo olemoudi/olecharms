@@ -323,7 +323,14 @@ def stop(process):
 
 def main():
     parser = argparse.ArgumentParser(prog="thog", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter,
-                                     epilog="Exit status: 0 nothing found, 1 something was, 2 an error or an incomplete scan.")
+                                     epilog="""Exit status: 0 nothing found, 1 something was, 2 an error or an incomplete scan.
+
+Examples:
+  thog                            the current folder
+  thog ~/work/project             another one
+  thog -a config.yml              one file, every candidate, no filters
+  thog -o /tmp/found.jsonl .      the results in another file
+  jq -r .Raw results.jsonl        only the secrets, afterwards""")
     parser.add_argument("path", nargs="?", default=".", help="folder (or file) to search; default: the current one")
     parser.add_argument("-a", "--all", action="store_true", help="show every candidate: no filters, nothing skipped but binaries")
     parser.add_argument("-o", "--output", default="results.jsonl", metavar="FILE", help="default: results.jsonl here")

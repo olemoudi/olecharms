@@ -42,7 +42,8 @@ olecharms config        # downloads cleanup, paranoid mode, shared settings, zsh
 olecharms help          # every command
 ```
 
-Handy commands it adds (`olecharms help` lists them all):
+Handy commands it adds (`olecharms help` lists them all, and
+`<command> -h` shows examples of each):
 
 ```sh
 j proj                  # jump to a folder you have visited (zoxide; ji picks one)

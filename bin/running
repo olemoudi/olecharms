@@ -1,6 +1,12 @@
 #!/bin/sh
 # running — list the processes matching a text (no text: yours)
 # Usage: running [text]     (case-insensitive; never lists itself)
+#
+# Examples:
+#   running                  every process of yours
+#   running node             those with "node" in their command line
+#   running 'python3 -m'     a text with spaces
+case "${1:-}" in -h|--help) sed -n '2,/^[^#]/s/^# \{0,1\}//p' "$0"; exit 0 ;; esac
 pat=$(printf '%s' "${1:-}" | tr '[:upper:]' '[:lower:]')
 me=$$
 list=$(ps -A -ww -o pid= -o uid= -o user= -o args= 2>/dev/null) || { echo "running: ps failed" >&2; exit 1; }

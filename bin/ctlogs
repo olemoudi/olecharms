@@ -41,10 +41,7 @@ Usage: ctlogs [options] REGEX
        ctlogs --usage     your plan and the credits left
        ctlogs --cached    the domains in the local cache
 
-Hostnames seen in Certificate Transparency logs that match REGEX, e.g.
-  ctlogs 'jira.*bbva\.es'      jira.bbva.es, jira.pre.bbva.es, *.jira.bbva.es ...
-  ctlogs -d example.com '^(vpn|sso)\d*\.'
-  ctlogs -c 'jira'             every cached domain, no API call, no credits
+Hostnames seen in Certificate Transparency logs that match REGEX.
 
 Options:
   -d DOMAIN  search under DOMAIN (default: the literal end of REGEX)
@@ -67,6 +64,16 @@ failed after others came (what came is printed, and cached as partial).
 
 The API key is kept in ${KEY_FILE/#$HOME/\~} (CTLOGS_API_KEY wins).
 Get one at $DASHBOARD
+
+Examples:
+  ctlogs 'jira.*bbva\.es'      jira.bbva.es, jira.pre.bbva.es, *.jira.bbva.es ...
+  ctlogs example.com           everything under a domain (up to 20 pages)
+  ctlogs -d example.com '^(vpn|sso)\d*\.'      the domain apart from the regex
+  ctlogs -c 'jira'             every cached domain, no API call, no credits
+  ctlogs -n 1 example.com      one page only: one credit
+  ctlogs -l example.com | sort -k2 -rn | head     those with most certificates
+  ctlogs example.com > hosts.txt
+  ctlogs -c example.com | canreach               which of them answer
 EOF
 }
 

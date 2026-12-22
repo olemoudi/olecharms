@@ -5055,6 +5055,11 @@ trash_usage() {
     echo "  On a Windows drive (WSL): the Recycle Bin. macOS: the Trash. Linux in a"
     echo "  desktop session: the desktop trash. Elsewhere (WSL's Linux side, servers):"
     echo "  olecharms' quarantine, kept $(cleanup_quarantine_days) days, then deleted."
+    echo ""
+    echo "Examples:"
+    echo "  trash old.zip build/       a file and a folder"
+    echo "  trash -- -odd-name         a name that starts with a dash"
+    echo "  trash --restore            bring something back"
 }
 
 # Why real path $1 must not be trashed (prints nothing when it may)
@@ -7943,6 +7948,8 @@ alias_usage() {
     echo "  olecharms alias list                                 Show all aliases"
     echo "  olecharms alias delete <name>                        Remove an alias"
     echo "  olecharms aliaslast                                  Pick a recent command and save it as an alias"
+    echo "  e.g. olecharms alias add gs git status -sb"
+    echo "       olecharms alias add --global ll 'ls -lah'"
 }
 
 cmd_alias() {
@@ -8187,7 +8194,7 @@ cmd_help() {
     local shell_files=("$SHELL_DIR"/*.sh)
     if [ -e "${shell_files[0]}" ]; then
         echo ""
-        echo -e "${BLUE}Shell commands:${NC}"
+        echo -e "${BLUE}Shell commands (examples: <command> -h):${NC}"
         for f in "${shell_files[@]}"; do
             local line
             line=$(head -1 "$f")
@@ -8205,7 +8212,7 @@ cmd_help() {
     local bin_files=("$SCRIPT_DIR"/bin/*) b line
     if [ -e "${bin_files[0]}" ]; then
         echo ""
-        echo -e "${BLUE}Commands (also for scripts and coding agents):${NC}"
+        echo -e "${BLUE}Commands (also for scripts and coding agents; examples: <command> -h):${NC}"
         for b in "${bin_files[@]}"; do
             [ -x "$b" ] || continue
             line=$(sed -n 2p "$b")
@@ -8540,6 +8547,11 @@ secret_usage() {
     echo "  rm NAME      forget one"
     echo "  import       move NAME=value lines that look like secrets out of your RC files"
     echo ""
+    echo "Examples:"
+    echo "  olecharms secret set OPENAI_API_KEY             asks for the value"
+    echo "  paste | olecharms secret set GITHUB_TOKEN       takes it from the clipboard"
+    echo "  olecharms secret rm GITHUB_TOKEN"
+    echo ""
     echo "  Kept in $SECRETS_FILE: on this machine only, readable only by you, never in git."
 }
 
@@ -8697,6 +8709,12 @@ proxy_usage() {
     echo "  set              asks: one value for the four, or one by one"
     echo "  set NO_PROXY LIST  hosts that go direct (localhost,127.0.0.1,.example.com)"
     echo "  off [NAME]       remove all of them, or one"
+    echo ""
+    echo "Examples:"
+    echo "  olecharms proxy set http://proxy.example.com:8080"
+    echo "  olecharms proxy set HTTPS_PROXY http://user:password@proxy.example.com:8080"
+    echo "  olecharms proxy set NO_PROXY localhost,127.0.0.1,.example.com"
+    echo "  olecharms proxy off"
     echo ""
     echo "  Kept in $PROXY_FILE: on this machine only, readable only by you, never in git."
 }

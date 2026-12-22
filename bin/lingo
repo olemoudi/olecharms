@@ -38,6 +38,23 @@ from html.parser import HTMLParser
 from itertools import chain
 
 UA = "Mozilla/5.0 (compatible; lingo/1)"
+EXAMPLES = """\
+Examples:
+  lingo example.com/post              the words of a page, 4 or more letters
+  lingo -m 6 example.com/post         6 or more
+  lingo example.com | grep -xE '.{5}' exactly 5
+  lingo -c example.com | head -20     the 20 most frequent
+  lingo -f urls.txt                   the words of many pages, one URL a line
+  lingo -f notes.txt                  the words of a text; asks about its URLs
+  lingo -f notes.txt -u d             the same, ignoring the URLs
+  paste | lingo -f -                  the words on the clipboard
+  lingo -n                            the numbers from 1 to 9999
+  lingo -n 3                          up to 3 digits: 1 to 999
+  lingo -n 0001-9999                  with zeros in front: 0001, 0002...
+  lingo -n 2 example.com              the words, then 1 to 99
+  lingo -a 2 example.com              each word, and with 1 to 99 at its end
+  lingo -a 2 -f words.txt > list.txt  the same with words of yours, to a file
+"""
 MAX_BYTES = 32 * 1024 * 1024
 AT_ONCE = 4     # pages fetched at the same time
 
@@ -346,7 +363,8 @@ def listed(path, answer):
 
 
 def main():
-    p = argparse.ArgumentParser(prog="lingo", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p = argparse.ArgumentParser(prog="lingo", description=__doc__, epilog=EXAMPLES,
+                                formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("url", metavar="URL", nargs="?", help="the page (https:// may be left out)")
     p.add_argument("-f", "--file", metavar="FILE", help="read the pages of a file, one URL a line, or its own words if it has no URLs (-: stdin)")
     p.add_argument("-u", "--urls", choices=list("abcd"),

@@ -1,6 +1,13 @@
 #!/bin/sh
 # scratch — open a throwaway file in your editor (scratch md: Markdown)
 # Usage: scratch [extension]
+#
+# Examples:
+#   scratch                  a text file
+#   scratch md               Markdown
+#   scratch py               any other extension, for the editor's colours
+#   EDITOR='code -w' scratch json     in another editor
+case "${1:-}" in -h|--help) sed -n '2,/^[^#]/s/^# \{0,1\}//p' "$0"; exit 0 ;; esac
 ext=${1:-txt}
 case "$ext" in *[!A-Za-z0-9]*) echo "scratch: the extension must be letters or digits" >&2; exit 2 ;; esac
 dir=$(mktemp -d "${TMPDIR:-/tmp}/scratch.XXXXXX") || exit 1

@@ -82,6 +82,17 @@ Windows uses). CANREACH_CSV_SEP sets the separator.
 Results: OK, REDIRECT, HTTP_nnn, NO_CONTENT (shown by default), NO_CONNECT,
 PRIVATE_IP, NO_DNS (with --all); WILDCARD heads the names found for a
 wildcard. canreach --help-results explains each.
+
+Examples:
+  canreach hosts.txt                     a file, one hostname a line
+  canreach a.example.com,b.example.com   a list
+  canreach -a hosts.txt                  also those that do not answer, and why
+  canreach '*.example.com' -w all        every name found under a wildcard
+  canreach -p 443 -t 2 hosts.txt         only port 443, 2 seconds: faster
+  canreach -n -o result.csv hosts.txt    save it for Excel, without asking
+  canreach -n -f tsv hosts.txt | cut -f1 the hostnames only (the first line: titles)
+  canreach --private intranet.corp       addresses of a VPN or local network
+  canreach --direct hosts.txt            without the proxy in HTTPS_PROXY
 EOF
 }
 

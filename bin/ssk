@@ -19,6 +19,15 @@
 #   ssk <name>                                 old style: copy that pair over
 #                                              ~/.ssh/id_ed25519 (affects every
 #                                              terminal and agent — prefer run/bind)
+#
+# Examples:
+#   ssk add work ~/keys/id ~/keys/id.pub --email me@work.com --gh me-work
+#   ssk run work -- git push                 one command as that identity
+#   ssk run work -- gh pr list               gh too
+#   ssk bind work ~/src/work                 always, inside that folder
+#   ssk which                                which one git will use here
+#   ssk test work                            does GitHub accept the key?
+
 # Bash 3.2 compatible (macOS).
 
 set -u
@@ -338,7 +347,7 @@ cmd_switch() {
     fi
 }
 
-usage() { sed -n '2,25p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,/^$/s/^# \{0,1\}//p' "$0"; }
 
 case "${1:-}" in
     "")            cmd_current ;;

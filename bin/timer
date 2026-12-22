@@ -2,6 +2,13 @@
 # timer — count down (90, 25m, 1h30m), then ring and notify
 # Usage: timer DURATION [message]
 # OLECHARMS_NOTIFY=none skips the notification (the bell still rings)
+#
+# Examples:
+#   timer 90                 90 seconds
+#   timer 25m tea            with a message
+#   timer 1h30m stand up
+#   timer 10m; make deploy   something afterwards
+case "${1:-}" in -h|--help) sed -n '2,/^[^#]/s/^# \{0,1\}//p' "$0"; exit 0 ;; esac
 usage() { echo "Usage: timer DURATION [message]   e.g. timer 25m tea, timer 1h30m, timer 90" >&2; exit 2; }
 [ $# -ge 1 ] || usage
 spec=$1; shift

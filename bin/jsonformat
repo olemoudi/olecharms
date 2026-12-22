@@ -1,6 +1,12 @@
 #!/bin/sh
 # jsonformat — pretty-print JSON from a file or stdin (jq, else python3)
 # Usage: jsonformat [file]
+#
+# Examples:
+#   jsonformat data.json              a file
+#   curl -s https://api.example.com/x | jsonformat
+#   paste | jsonformat | copy         tidy what is on the clipboard
+case "${1:-}" in -h|--help) sed -n '2,/^[^#]/s/^# \{0,1\}//p' "$0"; exit 0 ;; esac
 if [ $# -gt 0 ] && [ ! -r "$1" ]; then echo "jsonformat: cannot read $1" >&2; exit 2; fi
 if command -v jq >/dev/null 2>&1; then
     exec jq . "$@"

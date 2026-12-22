@@ -1,6 +1,13 @@
 #!/usr/bin/env bash
 # tryna — run a command until it succeeds (-n tries, -d delay)
 # Usage: tryna [-n MAX] [-d SECONDS] command [args...]
+#
+# Examples:
+#   tryna ping -c1 example.com          until there is network
+#   tryna -n 5 -d 10 curl -fsS https://example.com/health     5 tries, 10 s apart
+#   tryna -d 2 ssh server true && ssh server                  wait for it to start
+#   tryna sh -c 'make && make test'     more than one command
+case "${1:-}" in -h|--help) sed -n '2,/^[^#]/s/^# \{0,1\}//p' "$0"; exit 0 ;; esac
 max=0 delay=1
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -9,7 +16,6 @@ while [ $# -gt 0 ]; do
                if [ "$1" = -n ]; then max=$2; else delay=$2; fi
                shift 2 ;;
         --) shift; break ;;
-        -h|--help) echo "Usage: tryna [-n MAX] [-d SECONDS] command [args...]"; exit 0 ;;
         *) break ;;
     esac
 done

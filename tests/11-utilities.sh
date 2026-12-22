@@ -136,6 +136,15 @@ TMPDIR=$SB/cliptmp OLECHARMS_CLIP_FILE=$SB/clip.file "$B/olecharms-clip" copy < 
 sleep 0.5; kill -TERM "$cp" 2>/dev/null; pkill -TERM -P "$cp"; wait "$cp" 2>/dev/null
 chk "copy stopped half way: no temporary file left" test -z "$(ls "$SB/cliptmp")"
 
+for c in "$B"/*; do
+  out=$(cd "$SB" && "$c" -h 2>&1 </dev/null); rc=$?
+  chk "${c##*/} -h: examples, exit 0"       bash -c '[ "$1" = 0 ] && [ "$(grep -A1 "^Examples:" <<< "$2" | grep -c "^  [^ ]")" = 1 ] && ! grep -q "^set -\|^case " <<< "$2"' _ "$rc" "$out"
+done
+for sh in zsh bash; do for c in copy each mkcd mksh serveit tempe wt; do
+  out=$(cd "$SB" && "$sh" -c "for f in '$R'/shell/*.sh; do . \"\$f\"; done; $c -h" 2>&1 </dev/null); rc=$?
+  chk "$sh: $c -h: examples, exit 0"        bash -c '[ "$1" = 0 ] && grep -q "^Examples:" <<< "$2"' _ "$rc" "$out"
+done; done
+
 echo "== 5. tempe and wt"
 out=$(bash -c "source '$R/shell/tempe.sh'; tempe proj >/dev/null; pwd")
 chk "tempe: a new folder in the temp dir"   bash -c '[ -d "$1" ] && case "$1" in "${TMPDIR:-/tmp}"/proj.*) ;; *) exit 1 ;; esac' _ "$out"

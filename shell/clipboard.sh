@@ -21,6 +21,19 @@ _olecharms_clip() {
 
 copy() {
     local _olecharms_f
+    case "${1:-}" in -h|--help)
+        cat <<'EOF'
+Usage: <command> | copy     or     copy FILE...     (paste prints the clipboard)
+
+Examples:
+  pwd | copy                     what a command prints
+  copy notes.txt                 a file's contents
+  paste > notes.txt              the clipboard, to a file
+  paste | grep error             or to another command
+  paste | jsonformat | copy      change it in place
+EOF
+        return ;;
+    esac
     if [ "$#" -gt 0 ]; then
         for _olecharms_f in "$@"; do
             [ -f "$_olecharms_f" ] && [ -r "$_olecharms_f" ] || {

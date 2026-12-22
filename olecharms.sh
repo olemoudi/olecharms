@@ -116,6 +116,9 @@ MANAGED_PLUGINS_FILE="$OLECHARMS_STATE_DIR/managed-plugins"
 PINS_FILE="$SCRIPT_DIR/plugins.lock"
 LOCAL_PINS_FILE="$(dirname "$LOCAL_CONF_FILE")/plugins.lock"
 PIN_MIN_DAYS=180
+# Cmd keys for Ghostty (macOS), loaded from its own configuration
+GHOSTTY_KEYS_FILE="$OLECHARMS_CONFIG_DIR/ghostty-keys"
+GHOSTTY_MARKER="# olecharms: Cmd-W, Cmd-H and Cmd-L at the prompt (olecharms config turns it off)"
 OMZ_REPO="https://github.com/ohmyzsh/ohmyzsh.git"
 OMZ_UPDATE_LINE="zstyle ':omz:update' mode disabled  # olecharms updates it, to a pinned version"
 # Shell history kept by olecharms (config shell_history), one file per shell
@@ -126,7 +129,7 @@ GENERATOR_STAMP="# olecharms-generator:"
 # Marks the plugin copies olecharms owns inside Windows' vimfiles\bundle
 WIN_MANAGED_STAMP=".olecharms-managed"
 WIN_VIMRC_LINE="source ~/vimfiles/olecharms/olevimrc.vim"
-CURRENT_CONFIG_VERSION=5
+CURRENT_CONFIG_VERSION=6
 
 # olecharms is a userland install: everything it writes lives under $HOME
 # (plus the checkout itself). Nothing here needs root except optional system
@@ -899,6 +902,7 @@ generate_shell_loader() {
         echo "_olecharms_history=$(printf '%q' "$(config_get shell_history on)")"
         echo "_olecharms_history_dir=$(printf '%q' "$HISTORY_DIR")"
         echo "_olecharms_mise=$(printf '%q' "$(config_get mise on)")"
+        echo "_olecharms_keys=$(printf '%q' "$(config_get prompt_keys on)")"
         cat <<'LOADER_EOF'
 # When this shell read its configuration (epoch seconds): `olecharms update`
 # and the like compare it with the files they change, to offer a reload
@@ -1005,7 +1009,7 @@ fi
 
 # Ctrl-W, Ctrl-H and Ctrl-L work on whole parameters (shell/lib/keys.*).
 # Before the extras: the syntax colours wrap the widgets that exist by then.
-if [ -n "$_olecharms_tty" ]; then
+if [ "$_olecharms_keys" != off ] && [ -n "$_olecharms_tty" ]; then
     if [ -n "${ZSH_VERSION:-}" ] && [ -f "${_olecharms_bin%/*}/shell/lib/keys.zsh" ]; then
         . "${_olecharms_bin%/*}/shell/lib/keys.zsh"
     elif [ -n "${BASH_VERSION:-}" ] && [ -f "${_olecharms_bin%/*}/shell/lib/keys.bash" ]; then
@@ -2184,7 +2188,7 @@ alias_save_global() {
 # Shareable keys, in the order they are applied (age and action before
 # enabling the cleanup, whose preview uses them). Folders, scheduling method
 # and Windows integration stay per machine.
-SHARED_KEYS="downloads_cleanup_max_age_days downloads_cleanup_action downloads_cleanup_quarantine_days downloads_cleanup_enabled paranoid_mode_enabled daily_doctor zsh_extras shell_history agent_instructions mise"
+SHARED_KEYS="downloads_cleanup_max_age_days downloads_cleanup_action downloads_cleanup_quarantine_days downloads_cleanup_enabled paranoid_mode_enabled daily_doctor zsh_extras shell_history agent_instructions mise prompt_keys"
 
 # Value of key $1 in the shared file ("" when unset or no file)
 shared_get() {
@@ -2202,7 +2206,7 @@ shared_local_value() {
         paranoid_mode_enabled)             config_get paranoid_mode_enabled false ;;
         daily_doctor)                      config_get daily_doctor on ;;
         zsh_extras)                        config_get zsh_extras on ;;
-        shell_history|agent_instructions|mise) config_get "$1" on ;;
+        shell_history|agent_instructions|mise|prompt_keys) config_get "$1" on ;;
     esac
 }
 
@@ -2226,6 +2230,8 @@ shared_describe() {
         agent_instructions=*)            echo "agent instructions off" ;;
         mise=on)                         echo "mise on" ;;
         mise=*)                          echo "mise off" ;;
+        prompt_keys=on)                  echo "prompt keys on" ;;
+        prompt_keys=*)                   echo "prompt keys off" ;;
         *)                               echo "$1=$2" ;;
     esac
 }
@@ -2380,7 +2386,7 @@ shared_apply() {
                 [ "$want" = on ] && install_zsh_extras
                 install_shell_commands >/dev/null
                 info "Zsh extras $want (new shells)" ;;
-            shell_history|agent_instructions|mise)
+            shell_history|agent_instructions|mise|prompt_keys)
                 config_toggle "$key" "$want" ;;
         esac
         changed=1
@@ -3650,6 +3656,67 @@ sync_macvim_side() {
     macvim_link "$app"
 }
 
+# Ghostty's configuration files on macOS, as it reads them. Not through
+# XDG_CONFIG_HOME: an app opened from the Dock does not see the shell's.
+ghostty_config_files() {
+    printf '%s\n' "$HOME/Library/Application Support/com.mitchellh.ghostty/config.ghostty" \
+        "$HOME/Library/Application Support/com.mitchellh.ghostty/config" \
+        "$HOME/.config/ghostty/config.ghostty" "$HOME/.config/ghostty/config"
+}
+
+# macOS keeps Cmd for the apps: a shell never sees it. In Ghostty, make
+# Cmd-W, Cmd-H and Cmd-L send Ctrl-W, Ctrl-H and Ctrl-L (shell/lib/keys.*).
+# The keys go in a file of olecharms' own that one line of Ghostty's
+# configuration loads: comment that line out and it stays out. A key you
+# gave another use there is left alone. Switched off (olecharms config), the
+# line and the file go.
+sync_ghostty_keys() {
+    [ "$OS" = macos ] || return 0
+    local f target="" own="" k code
+    if [ "$(config_get prompt_keys on)" = off ] || [ "$(config_get cmd_keys on)" = off ]; then
+        while IFS= read -r f; do
+            [ -f "$f" ] && grep -qF "$GHOSTTY_KEYS_FILE" "$f" || continue
+            backup_file "$f" && rc_strip_block "$f" "$GHOSTTY_MARKER" "$GHOSTTY_KEYS_FILE" || return 1
+            info "Ghostty: Cmd-W, Cmd-H and Cmd-L are its own again (reload it with Cmd-Shift-, or restart it)"
+        done <<< "$(ghostty_config_files)"
+        rm -f "$GHOSTTY_KEYS_FILE"
+        return 0
+    fi
+    while IFS= read -r f; do
+        [ -f "$f" ] || continue
+        [ -n "$target" ] || target=$f
+        own="$own$(sed -n 's/^[[:space:]]*keybind[[:space:]]*=[[:space:]]*//p' "$f" | tr '[:upper:]' '[:lower:]')
+"
+    done <<< "$(ghostty_config_files)"
+    if [ -z "$target" ]; then
+        [ -d /Applications/Ghostty.app ] || [ -d "$HOME/Applications/Ghostty.app" ] || check_command ghostty || return 0
+        target="$HOME/.config/ghostty/config"       # every version reads this one
+        mkdir -p "${target%/*}" || return 1
+    fi
+    mkdir -p "$(dirname "$GHOSTTY_KEYS_FILE")" || return 1
+    {
+        echo "# Written by olecharms: Cmd does what Ctrl does at the prompt."
+        echo "# To turn it off: olecharms config"
+        for k in w h l; do
+            grep -qE "^([a-z]+:)*(cmd|command|super)\+(key_)?$k=" <<< "$own" && continue
+            case "$k" in w) code='\x17' ;; h) code='\x08' ;; l) code='\x0c' ;; esac
+            printf 'keybind = cmd+%s=text:%s\n' "$k" "$code"
+        done
+    } > "$GHOSTTY_KEYS_FILE.tmp.$$" || return 1
+    if cmp -s "$GHOSTTY_KEYS_FILE.tmp.$$" "$GHOSTTY_KEYS_FILE"; then
+        rm -f "$GHOSTTY_KEYS_FILE.tmp.$$"
+    else
+        mv "$GHOSTTY_KEYS_FILE.tmp.$$" "$GHOSTTY_KEYS_FILE" || return 1
+    fi
+    while IFS= read -r f; do
+        [ -f "$f" ] && grep -qF "$GHOSTTY_KEYS_FILE" "$f" && return 0
+    done <<< "$(ghostty_config_files)"
+    backup_file "$target" || return 1
+    append_block "$target" "$GHOSTTY_MARKER" \
+        "config-file = ?$GHOSTTY_KEYS_FILE" || return 1
+    info "Ghostty: Cmd-W, Cmd-H and Cmd-L work at the prompt like Ctrl (reload it with Cmd-Shift-, or restart it)"
+}
+
 # The official MacVim release into ~/Applications, without admin rights. The
 # app in the disk image must pass macOS' own checks — signed by its
 # developers and notarized by Apple (codesign, spctl) — or nothing is copied.
@@ -3850,6 +3917,10 @@ shell_history=$(config_get shell_history on)
 agent_instructions=$(config_get agent_instructions on)
 # Per-project tool versions with mise (on | off)
 mise=$(config_get mise on)
+# Ctrl-W, Ctrl-H and Ctrl-L work on whole parameters at the prompt (on | off)
+prompt_keys=$(config_get prompt_keys on)
+# macOS: Cmd-W, Cmd-H and Cmd-L do the same in Ghostty (on | off)
+cmd_keys=$(config_get cmd_keys on)
 
 install_dir=$(config_get install_dir "$SCRIPT_DIR")
 CFG_EOF
@@ -3894,6 +3965,8 @@ config_bootstrap() {
     printf -v OLECHARMS_CFG_shell_history '%s' on
     printf -v OLECHARMS_CFG_agent_instructions '%s' on
     printf -v OLECHARMS_CFG_mise '%s' on
+    printf -v OLECHARMS_CFG_prompt_keys '%s' on
+    printf -v OLECHARMS_CFG_cmd_keys '%s' on
     printf -v OLECHARMS_CFG_install_dir '%s' "$SCRIPT_DIR"
 
     config_write_all
@@ -3936,6 +4009,11 @@ migrate_config_4_to_5() {
     config_set shell_history on
     config_set agent_instructions on
     config_set mise on
+}
+
+migrate_config_5_to_6() {
+    config_set prompt_keys on
+    config_set cmd_keys on
 }
 
 config_ensure() {
@@ -5930,6 +6008,7 @@ run_setup_steps() {
     restore_scheduled_features
     sync_windows_side
     sync_macvim_side
+    sync_ghostty_keys
     agents_refresh
 }
 
@@ -6991,6 +7070,7 @@ run_local_steps() {
     restore_scheduled_features
     sync_windows_side
     sync_macvim_side
+    sync_ghostty_keys
     agents_refresh
     config_set install_dir "$SCRIPT_DIR"
 }
@@ -7560,7 +7640,7 @@ config_paranoid_mode() {
     fi
 }
 
-# Menu items 7-9: explain, ask, switch on/off and apply ($2: the answer
+# Menu items 7-11: explain, ask, switch on/off and apply ($2: the answer
 # when called from the shared settings, which already asked)
 config_toggle() {
     local key="$1" want="${2:-}" now
@@ -7581,6 +7661,14 @@ config_toggle() {
             mise)
                 echo "  mise: projects get the tool versions they ask for (node, python, go...) from"
                 echo "  mise.toml or .tool-versions, in every shell. 'olecharms update' installs it." ;;
+            prompt_keys)
+                echo "  Prompt keys: Ctrl-W deletes the parameter before the cursor, Ctrl-H and Ctrl-L"
+                echo "  go to the previous and the next one, Ctrl-X Ctrl-L clears the screen. Off:"
+                echo "  the shell's own (Ctrl-W deletes a word, Ctrl-H a letter, Ctrl-L clears)."
+                [ "$OS" = macos ] && echo "  Off also takes Cmd-W, Cmd-H and Cmd-L away from Ghostty." ;;
+            cmd_keys)
+                echo "  Cmd keys: in Ghostty, Cmd-W, Cmd-H and Cmd-L do what those keys do with Ctrl."
+                echo "  Off: Cmd-W closes the tab and Cmd-H hides the app again; Ctrl keeps working." ;;
         esac
         echo ""
         if [ "$now" = off ]; then
@@ -7603,6 +7691,15 @@ config_toggle() {
             install_shell_commands >/dev/null
             [ "$want" = on ] && ! check_command mise && [ ! -x "$BIN_DIR/mise" ] && install_mise
             info "mise $want from the next shell" ;;
+        prompt_keys)
+            install_shell_commands >/dev/null
+            info "Prompt keys $want from the next shell"
+            sync_ghostty_keys ;;
+        cmd_keys)
+            sync_ghostty_keys
+            [ "$want" = off ] || [ "$(config_get prompt_keys on)" != off ] ||
+                warn "They need the prompt keys, which are off"
+            info "Cmd keys in Ghostty $want" ;;
     esac
 }
 
@@ -7652,12 +7749,14 @@ cmd_config() {
         [ "$(config_get zsh_extras on)" = off ] && zx_status="${RED}off${NC}"
         echo -e "    6) Zsh extras              [$zx_status]  fzf keys, suggestions, syntax colours"
         local key st
-        for key in shell_history agent_instructions mise; do
+        for key in shell_history agent_instructions mise prompt_keys cmd_keys; do
             if [ "$(config_get "$key" on)" = off ]; then st="${RED}off${NC}"; else st="${GREEN}on${NC}"; fi
             case "$key" in
                 shell_history)      echo -e "    7) Shell history           [$st]  kept privately, without secrets" ;;
                 agent_instructions) echo -e "    8) Agent instructions      [$st]  what Claude Code, Codex, Gemini know here" ;;
                 mise)               echo -e "    9) mise                    [$st]  per-project tool versions" ;;
+                prompt_keys)        echo -e "   10) Prompt keys             [$st]  Ctrl-W, Ctrl-H, Ctrl-L on whole parameters" ;;
+                cmd_keys)           [ "$OS" = macos ] && echo -e "   11) Cmd keys in Ghostty     [$st]  Cmd-W, Cmd-H, Cmd-L do the same" ;;
             esac
         done
         echo ""
@@ -7734,6 +7833,16 @@ cmd_config() {
             9)
                 echo ""
                 config_toggle mise
+                echo ""
+                ;;
+            10)
+                echo ""
+                config_toggle prompt_keys
+                echo ""
+                ;;
+            11)
+                echo ""
+                if [ "$OS" = macos ]; then config_toggle cmd_keys; else warn "Only available on macOS"; fi
                 echo ""
                 ;;
             0|"")
@@ -8541,7 +8650,7 @@ cmd_help() {
     echo "            'vim update' looks for newer versions, of Oh My Zsh too, $PIN_MIN_DAYS days old at least"
     echo "  config    Interactive menu: downloads cleanup, paranoid mode, Windows sync (WSL),"
     echo "            settings shared by all your machines, zsh extras (fzf...), shell"
-    echo "            history, instructions for coding agents, mise"
+    echo "            history, instructions for coding agents, mise, prompt keys"
     echo "  cleanup   Clean the downloads folder now; --dry-run lists what would go,"
     echo "            --log shows past runs"
     echo "  alias     Manage shell aliases (add / list / delete); --global shares one"
@@ -8565,6 +8674,7 @@ cmd_help() {
     echo "  Ctrl-W    Delete the parameter before the cursor (\"in quotes\" is one); Ctrl-Y: back"
     echo "  Ctrl-H    To the previous parameter          Ctrl-L    To the next one"
     echo "  Ctrl-X Ctrl-L   Clear the screen (or: clear)"
+    [ "${OS:-}" = macos ] && echo "  In Ghostty also Cmd-W, Cmd-H and Cmd-L (Cmd-Option-W closes the tab)"
 
     # Dynamically list shell commands from shell/*.sh
     local shell_files=("$SHELL_DIR"/*.sh)

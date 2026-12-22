@@ -81,7 +81,8 @@ needed) with the same config and plugins as vim, and links `mvim`.
 
 At the prompt, Ctrl-W deletes the last parameter (`"in quotes"` is one), Ctrl-H
 and Ctrl-L go to the previous and the next one, and Ctrl-X Ctrl-L clears the
-screen.
+screen. On a Mac with Ghostty, Cmd-W, Cmd-H and Cmd-L do the same.
+`olecharms config` turns either off.
 
 Coding agents (Claude Code, Codex, Gemini CLI) are told about these, and about
 which identity goes with which folder: `olecharms agents show`.

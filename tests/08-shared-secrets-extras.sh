@@ -350,5 +350,38 @@ chk "a terminal whose Backspace is Ctrl-H: it deletes" test "$out" = $'cp one tw
 out=$(keys /bin/bash "$SB/keys.out" $'\x7f' "git commit -m \"two words\"$W" "cp one two$HH$HH" "cp 'a b' two\\x01$LL$LL" "ab\\x7f")
 chk "bash: the same, Ctrl-L to the end of the next" test "$out" = $'git commit -m |14\ncp one two|3\ncp \'a b\' two|8\na|1'
 
+echo "== Ghostty on macOS: Cmd for those keys"
+GK=$H/.config/olecharms/ghostty-keys GA="$H/Library/Application Support/com.mitchellh.ghostty/config"
+gh() { lib "OS=${1:-macos}; sync_ghostty_keys"; }
+gh >/dev/null; chk "no Ghostty: nothing written" test ! -e "$GK" -a ! -e "$H/.config/ghostty"
+mkdir -p "${GA%/*}"; printf 'font-size = 14\nkeybind = super+l=clear_screen' > "$GA"
+gh linux >/dev/null; chk "not on Linux"          test ! -e "$GK"
+gh >/dev/null
+chk "Cmd-W and Cmd-H send Ctrl"            bash -c 'grep -qxF "keybind = cmd+w=text:\\x17" "$1" && grep -qxF "keybind = cmd+h=text:\\x08" "$1"' _ "$GK"
+chk "a Cmd-L of yours is kept"             bash -c '! grep -q "cmd+l" "$1"' _ "$GK"
+chk "loaded from your configuration, the rest intact" bash -c 'grep -qxF "config-file = ?$2" "$1" && grep -qxF "keybind = super+l=clear_screen" "$1" && ls "$1".backup.* >/dev/null' _ "$GA" "$GK"
+c=$(cksum < "$GA"); out=$(gh); chk "again: no change, silent" test "$(cksum < "$GA")$out" = "$c"
+sed -i 's/^config-file/# config-file/' "$GA"; c=$(cksum < "$GA"); gh >/dev/null
+chk "commented out: stays out"             test "$(cksum < "$GA")" = "$c"
+sed -i 's/^# config-file/config-file/' "$GA"
+menu() { printf '%s\n' "$@" | lib "OS=$MOS; cmd_config"; }
+MOS=macos; menu 11 y 0 >/dev/null
+chk "config, Cmd keys off: Ghostty as before" bash -c '[ "$(cat "$1")" = "$(printf "font-size = 14\nkeybind = super+l=clear_screen")" ] && [ ! -e "$2" ]' _ "$GA" "$GK"
+c=$(cksum < "$GA"); gh >/dev/null; chk "...and the next sync keeps it off" test "$(cksum < "$GA")" = "$c" -a ! -e "$GK"
+menu 11 y 0 >/dev/null; chk "on again"      grep -qxF "config-file = ?$GK" "$GA"
+menu 10 y 0 >/dev/null; chk "prompt keys off: the Cmd ones go too" bash -c '! grep -q ghostty-keys "$1"' _ "$GA"
+out=$(keys "$(command -v zsh)" "$SB/keys.out" $'\x7f' "cp one two$HH" "cp a/b 'c d'$W")
+chk "zsh: its own keys back"               bash -c '[ "$(head -n 1 <<< "$1")" = "cp one tw|9" ] && ! grep -qx "cp a/b |7" <<< "$1"' _ "$out"
+out=$(keys /bin/bash "$SB/keys.out" $'\x7f' "cp one two$HH")
+chk "bash: its own keys back"              test "$out" = "cp one tw|9"
+menu 10 y 0 >/dev/null
+out=$(keys "$(command -v zsh)" "$SB/keys.out" $'\x7f' "cp a/b 'c d'$W")
+chk "on again: on parameters"              test "$out" = "cp a/b |7"
+MOS=linux; out=$(menu 11 0)
+chk "Cmd keys: not offered outside macOS"  bash -c 'grep -q "Only available on macOS" <<< "$1" && ! grep -q "11) Cmd" <<< "$1"' _ "$out"
+rm -rf "$H/Library" "$GK"; mkdir -p "$H/Applications/Ghostty.app"; gh >/dev/null
+chk "Ghostty without a configuration: one is created" bash -c 'grep -qxF "config-file = ?$2" "$1" && [ "$(grep -c "^keybind = cmd+" "$2")" = 3 ]' _ "$H/.config/ghostty/config" "$GK"
+rm -rf "$H/Applications" "$H/.config/ghostty" "$GK"
+
 echo; echo "RESULT: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

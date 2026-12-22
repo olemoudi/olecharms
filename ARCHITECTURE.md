@@ -337,9 +337,11 @@ Interactive menu loop offering:
 7. **Shell history** — `shell_history` on/off (`config_toggle`)
 8. **Agent instructions** — `agent_instructions` on/off
 9. **mise** — `mise` on/off (on: installed by the next update, activated in new shells)
+10. **Prompt keys** — `prompt_keys` on/off: Ctrl-W, Ctrl-H and Ctrl-L on parameters (off: the Cmd ones go too)
+11. **Cmd keys in Ghostty** (macOS only) — `cmd_keys` on/off
 
 ### Shared settings
-`shared-config` in the checkout holds `SHARED_KEYS`: the cleanup's max age, action, quarantine days and on/off, paranoid mode, the daily health check, zsh extras, shell history, agent instructions and mise — not folders, scheduling methods or the Windows integration, which stay per machine. It travels like `global-aliases.sh`: `shared_publish()` runs `global_alias_publish` with `GLOBAL_PUBLISH_FILE` set to it, so the commit holds that file alone and the push gets the same access checks and retries. A machine never applies shared settings on its own: `shared_apply()` asks about each difference — `[y]es` applies it the way `config` does (enabling the cleanup or paranoid mode shows the preview and asks again; a shorter max age shows what it removes), `[n]ot now`, or `[k]eep this machine different`, recorded in `shared_keep_local` and left out of comparisons. A cleanup age or action makes no difference while the cleanup is off on both sides and is not reported. `~/.local/state/olecharms/shared-seen` holds the fingerprint of the file this machine last went through, so `sync` / `update` speak up only when it changed; `doctor` always lists differences.
+`shared-config` in the checkout holds `SHARED_KEYS`: the cleanup's max age, action, quarantine days and on/off, paranoid mode, the daily health check, zsh extras, shell history, agent instructions, mise and prompt keys — not folders, scheduling methods or the Windows integration, which stay per machine. It travels like `global-aliases.sh`: `shared_publish()` runs `global_alias_publish` with `GLOBAL_PUBLISH_FILE` set to it, so the commit holds that file alone and the push gets the same access checks and retries. A machine never applies shared settings on its own: `shared_apply()` asks about each difference — `[y]es` applies it the way `config` does (enabling the cleanup or paranoid mode shows the preview and asks again; a shorter max age shows what it removes), `[n]ot now`, or `[k]eep this machine different`, recorded in `shared_keep_local` and left out of comparisons. A cleanup age or action makes no difference while the cleanup is off on both sides and is not reported. `~/.local/state/olecharms/shared-seen` holds the fingerprint of the file this machine last went through, so `sync` / `update` speak up only when it changed; `doctor` always lists differences.
 
 ### Clipboard
 `bin/olecharms-clip` (POSIX sh) is the one place that knows how to reach the system clipboard: over SSH without X forwarding, OSC 52 to the local terminal (wrapped for tmux and screen; paste is impossible that way and says so); macOS `pbcopy`/`pbpaste`; WSL `win32yank.exe` when present, else `clip.exe` fed UTF-16LE (so accents survive) and PowerShell's `Get-Clipboard` (about a second); Wayland `wl-copy`/`wl-paste`; X11 `xclip`/`xsel`. A copy of a single line drops its trailing newline. `OLECHARMS_CLIP_FILE` swaps the clipboard for a file in tests; `OLECHARMS_CLIP_BACKEND` forces a backend.
@@ -502,6 +504,7 @@ Simple `key=value` pairs. Parsed safely without `source` — only alphanumeric k
 - `daily_doctor` (on/off) — v4
 - `zsh_extras` (on/off, default on) — written only when changed
 - `shell_history`, `agent_instructions`, `mise` (on/off, default on) — v5
+- `prompt_keys`, `cmd_keys` (on/off, default on) — v6; `cmd_keys` is for macOS and not shared
 - `shared_keep_local` (space-separated shareable keys this machine keeps different) — written only when used
 - `install_dir` (path) — records the installation directory for stale-path detection after folder moves
 
@@ -530,6 +533,8 @@ The config stores `install_dir` (the directory olecharms was last run from). On 
 
 ### Keys at the prompt
 `shell/lib/keys.zsh` and `keys.bash`, sourced by the loader at a terminal: Ctrl-W deletes the parameter before the cursor, Ctrl-H and Ctrl-L move to the previous and next one, Ctrl-X Ctrl-L clears the screen. In zsh they are widgets over the `(Z)` split of the line, so quotes, `$(...)` and escapes count as the shell counts them. bash uses readline's `shell-*-word` commands (Ctrl-L stops at the end of the parameter; bash 3.2 only has words). Where the terminal's Backspace sends Ctrl-H (`stty`: `erase = ^H`), Ctrl-H keeps deleting.
+
+macOS never passes Cmd to a shell, so on a Mac `sync_ghostty_keys()` makes Ghostty send the Ctrl key for Cmd-W, Cmd-H and Cmd-L: `keybind = cmd+w=text:\x17` and so on in `~/.config/olecharms/ghostty-keys`, loaded by a `config-file` line added once to Ghostty's configuration (commented out, it stays out; removed when `prompt_keys` or `cmd_keys` is off; a key the user already bound is skipped). Ghostty looks at its bindings before the application's menu, which is what lets it take Cmd-H.
 
 ### Pinned versions
 Vim and zsh plugins run with the user's permissions in every session, so a stolen upstream account would mean code running on every machine. `plugins.lock` pins each repository (`URL commit date`) to a full commit hash, which git checks against what it downloads; `update` installs that and never follows a branch, and a repository without a pin is not installed. `doctor` warns when a plugin is at another version or its files changed.

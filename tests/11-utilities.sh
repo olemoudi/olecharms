@@ -232,8 +232,8 @@ cat > "$SB/ctlogs-api.py" <<'EOF'
 import json, sys
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from urllib.parse import urlsplit, parse_qs
-PAGES = {None: (["bbva.es", "jira.bbva.es", "web.bbva.es"], "c+2/="),
-         "c+2/=": (["*.jira.bbva.es", "JIRA.pre.bbva.es", "wiki.bbva.es"], "")}
+PAGES = {None: (["example.com", "jira.example.com", "web.example.com"], "c+2/="),
+         "c+2/=": (["*.jira.example.com", "JIRA.pre.example.com", "wiki.example.com"], "")}
 class H(BaseHTTPRequestHandler):
     def log_message(self, *a): pass
     def send(self, code, body):
@@ -258,7 +258,7 @@ class H(BaseHTTPRequestHandler):
             return self.send(200, {"hosts": [{"host": "a.flaky.es", "certs": 1}], "has_next": True, "next_cursor": "p2"})
         if u.path == "/v1/hosts/loop.es":
             return self.send(200, {"hosts": [{"host": "a.loop.es", "certs": 1}], "has_next": True, "next_cursor": "same"})
-        if u.path != "/v1/hosts/bbva.es": return self.send(200, {"hosts": [], "has_next": False, "next_cursor": ""})
+        if u.path != "/v1/hosts/example.com": return self.send(200, {"hosts": [], "has_next": False, "next_cursor": ""})
         after = q.get("after", [None])[0]
         if after and not auth: return self.send(403, {"error": "paging needs a key"})
         hosts, nxt = PAGES[after]
@@ -272,10 +272,10 @@ EOF
 python3 -I "$SB/ctlogs-api.py" "$SB/ctlogs.port" "$SB/ctlogs.log" & api_pid=$!
 for _ in 1 2 3 4 5 6 7 8 9 10; do [ -s "$SB/ctlogs.port" ] && break; sleep 0.2; done
 export CTLOGS_API="http://127.0.0.1:$(cat "$SB/ctlogs.port")"
-K=$H/.config/ctlogs/api-key C=$H/.cache/ctlogs/recent/bbva.es.tsv
+K=$H/.config/ctlogs/api-key C=$H/.cache/ctlogs/recent/example.com.tsv
 reqs() { wc -l < "$SB/ctlogs.log" | tr -d ' '; }
-out=$("$L/ctlogs" --no-save 'jira.*bbva\.es' </dev/null 2>&1)
-chk "no key: dashboard, then anonymous, page 1 only" bash -c 'grep -q "account.ctlogs.dev/dashboard" <<< "$1" && grep -qx jira.bbva.es <<< "$1" && ! grep -q JIRA.pre <<< "$1" && grep -q "first page" <<< "$1"' _ "$out"
+out=$("$L/ctlogs" --no-save 'jira.*example\.com' </dev/null 2>&1)
+chk "no key: dashboard, then anonymous, page 1 only" bash -c 'grep -q "account.ctlogs.dev/dashboard" <<< "$1" && grep -qx jira.example.com <<< "$1" && ! grep -q JIRA.pre <<< "$1" && grep -q "first page" <<< "$1"' _ "$out"
 chk "--no-save: nothing cached"             test ! -e "$H/.cache/ctlogs"
 out=$(echo badkey12345 | "$L/ctlogs" --key 2>&1)
 chk "a refused key is not saved"            bash -c '[ ! -e "$1" ] && grep -q "refused" <<< "$2"' _ "$K" "$out"
@@ -288,40 +288,40 @@ chk "a malformed key: masked, and why"      bash -c 'grep -q "abc:\*\*\*\*ghij" 
 out=$(head -c 300 /dev/zero | tr '\0' a | "$L/ctlogs" --key 2>&1)
 chk "a 300-character key is a key (macOS: regex bounds stop at 255)" bash -c 'grep -q refused <<< "$1" && ! grep -q "does not look like" <<< "$1"' _ "$out"
 echo goodkey12345 | "$L/ctlogs" --key >/dev/null 2>&1
-out=$("$L/ctlogs" 'jira.*bbva\.es' 2>/dev/null)
-chk "regex over every page, case ignored"   test "$out" = $'jira.bbva.es\n*.jira.bbva.es\nJIRA.pre.bbva.es'
+out=$("$L/ctlogs" 'jira.*example\.com' 2>/dev/null)
+chk "regex over every page, case ignored"   test "$out" = $'jira.example.com\n*.jira.example.com\nJIRA.pre.example.com'
 chk "the cursor URL-encoded"                grep -qi 'after=c%2B2%2F%3D' "$SB/ctlogs.log"
 chk "the key never in the URL"              bash -c '! grep -q goodkey "$1"' _ "$SB/ctlogs.log"
-chk "cached: the whole list, complete"      bash -c 'grep -q "complete=yes" "$1" && grep -q "^wiki.bbva.es	" "$1" && [ "$(grep -vc "^#" "$1")" = 6 ]' _ "$C"
+chk "cached: the whole list, complete"      bash -c 'grep -q "complete=yes" "$1" && grep -q "^wiki.example.com	" "$1" && [ "$(grep -vc "^#" "$1")" = 6 ]' _ "$C"
 chk "the cache folder is private"           test "$(stat -c %a "$H/.cache/ctlogs" 2>/dev/null || stat -f %Lp "$H/.cache/ctlogs")" = 700
-n0=$(reqs); out=$("$L/ctlogs" '^jira\.bbva\.es' </dev/null 2>&1)
-chk "fresh cache, no terminal: used, no request" bash -c 'grep -qx jira.bbva.es <<< "$1" && grep -q "using the cache" <<< "$1" && [ "$2" = "$(wc -l < "$3" | tr -d " ")" ]' _ "$out" "$n0" "$SB/ctlogs.log"
+n0=$(reqs); out=$("$L/ctlogs" '^jira\.example\.com' </dev/null 2>&1)
+chk "fresh cache, no terminal: used, no request" bash -c 'grep -qx jira.example.com <<< "$1" && grep -q "using the cache" <<< "$1" && [ "$2" = "$(wc -l < "$3" | tr -d " ")" ]' _ "$out" "$n0" "$SB/ctlogs.log"
 out=$(CTLOGS_API=http://127.0.0.1:9 "$L/ctlogs" -c 'wiki' 2>/dev/null)
-chk "-c: every cached domain, offline"      test "$out" = wiki.bbva.es
+chk "-c: every cached domain, offline"      test "$out" = wiki.example.com
 out=$("$L/ctlogs" -c -d nope.es 'x' 2>&1)
 chk "-c -d: a domain not cached"            grep -q "not in the cache" <<< "$out"
-out=$("$L/ctlogs" -c -d jira.bbva.es '.' 2>/dev/null)
-chk "-c -d sub: the parent's cache, only names under it" test "$out" = $'jira.bbva.es\n*.jira.bbva.es'
-n0=$(reqs); out=$(cd "$H" && printf 'y\n' | script -qc "$L/ctlogs -d bbva.es web" /dev/null 2>&1 | tr -d '\r')
-chk "fresh cache, a terminal: asks; yes = the cache" bash -c 'grep -q "Use the cache" <<< "$1" && grep -qx web.bbva.es <<< "$1" && [ "$2" = "$(wc -l < "$3" | tr -d " ")" ]' _ "$out" "$n0" "$SB/ctlogs.log"
-n0=$(reqs); (cd "$H" && printf 'n\n' | script -qc "$L/ctlogs -d bbva.es web" /dev/null >/dev/null 2>&1)
+out=$("$L/ctlogs" -c -d jira.example.com '.' 2>/dev/null)
+chk "-c -d sub: the parent's cache, only names under it" test "$out" = $'jira.example.com\n*.jira.example.com'
+n0=$(reqs); out=$(cd "$H" && printf 'y\n' | script -qc "$L/ctlogs -d example.com web" /dev/null 2>&1 | tr -d '\r')
+chk "fresh cache, a terminal: asks; yes = the cache" bash -c 'grep -q "Use the cache" <<< "$1" && grep -qx web.example.com <<< "$1" && [ "$2" = "$(wc -l < "$3" | tr -d " ")" ]' _ "$out" "$n0" "$SB/ctlogs.log"
+n0=$(reqs); (cd "$H" && printf 'n\n' | script -qc "$L/ctlogs -d example.com web" /dev/null >/dev/null 2>&1)
 chk "no = ask the API, spending credits"     test "$(reqs)" -gt "$n0"
 out=$("$L/ctlogs" --cached 2>&1)
-chk "--cached lists the domains"            grep -q "^bbva.es  *recent  *6 hostnames" <<< "$out"
-out=$("$L/ctlogs" -f -n 1 -l '^w' -d bbva.es 2>&1)
-chk "-f asks the API; -n 1 stops; -l columns" bash -c 'grep -q "^web.bbva.es	2	2026-01-01" <<< "$1" && grep -q "there are more" <<< "$1" && ! grep -q wiki <<< "$1"' _ "$out"
-chk "a partial list merged into the cache"  bash -c 'grep -q "complete=no" "$1" && grep -q "^wiki.bbva.es	" "$1"' _ "$C"
+chk "--cached lists the domains"            grep -q "^example.com  *recent  *6 hostnames" <<< "$out"
+out=$("$L/ctlogs" -f -n 1 -l '^w' -d example.com 2>&1)
+chk "-f asks the API; -n 1 stops; -l columns" bash -c 'grep -q "^web.example.com	2	2026-01-01" <<< "$1" && grep -q "there are more" <<< "$1" && ! grep -q wiki <<< "$1"' _ "$out"
+chk "a partial list merged into the cache"  bash -c 'grep -q "complete=no" "$1" && grep -q "^wiki.example.com	" "$1"' _ "$C"
 sed -i.bak '1s/fetched=[0-9]*/fetched=1000/' "$C"
-n0=$(reqs); "$L/ctlogs" 'jira.*bbva\.es' </dev/null >/dev/null 2>&1
+n0=$(reqs); "$L/ctlogs" 'jira.*example\.com' </dev/null >/dev/null 2>&1
 chk "an old cache: the API again"           test "$(reqs)" -gt "$n0"
-"$L/ctlogs" -f 'nomatch\.bbva\.es' >/dev/null 2>&1; rc=$?
+"$L/ctlogs" -f 'nomatch\.example\.com' >/dev/null 2>&1; rc=$?
 chk "nothing found: exit 1, like grep"      test "$rc" = 1
 "$L/ctlogs" -d other.es 'x' >/dev/null 2>&1
 chk "nothing found: not cached"             test ! -e "$H/.cache/ctlogs/recent/other.es.tsv"
 out=$("$L/ctlogs" -d busy.es '^x' 2>&1)
 chk "rate limit, with and without key: when to retry" grep -q "try again in 42s" <<< "$out"
-out=$(CTLOGS_API_KEY=spentkey12345 "$L/ctlogs" -f 'jira.*bbva\.es' 2>&1)
-chk "no credits left: anonymous, page 1"    bash -c 'grep -q "no credits left" <<< "$1" && grep -qx jira.bbva.es <<< "$1" && ! grep -q JIRA.pre <<< "$1"' _ "$out"
+out=$(CTLOGS_API_KEY=spentkey12345 "$L/ctlogs" -f 'jira.*example\.com' 2>&1)
+chk "no credits left: anonymous, page 1"    bash -c 'grep -q "no credits left" <<< "$1" && grep -qx jira.example.com <<< "$1" && ! grep -q JIRA.pre <<< "$1"' _ "$out"
 out=$("$L/ctlogs" --usage 2>&1)
 chk "--usage: credits left"                 grep -q "9997 left of 10000" <<< "$out"
 out=$("$L/ctlogs" -f -d flaky.es '.' 2>&1); rc=$?
@@ -329,19 +329,19 @@ chk "a page failing after page 1: what came is kept, cached partial, exit 3" bas
 n0=$(reqs); out=$("$L/ctlogs" -f -n 0 -d loop.es '.' 2>&1)
 chk "a cursor that does not move: stops (-n 0 spends no more)" bash -c 'grep -q "same cursor again" <<< "$1" && [ $(( $(wc -l < "$3" | tr -d " ") - $2 )) -le 2 ]' _ "$out" "$n0" "$SB/ctlogs.log"
 printf 'verbose\nfail\n' > "$H/.curlrc"
-out=$("$L/ctlogs" -f -d bbva.es '^web' 2>&1)
-chk "~/.curlrc ignored: no key printed, a page still read" bash -c '! grep -q goodkey12345 <<< "$1" && grep -qx web.bbva.es <<< "$1"' _ "$out"
+out=$("$L/ctlogs" -f -d example.com '^web' 2>&1)
+chk "~/.curlrc ignored: no key printed, a page still read" bash -c '! grep -q goodkey12345 <<< "$1" && grep -qx web.example.com <<< "$1"' _ "$out"
 rm -f "$H/.curlrc"
 printf 'a.broken.es\t1\t\t\n' > "$H/.cache/ctlogs/recent/broken.es.tsv"
 out=$("$L/ctlogs" --cached 2>&1; "$L/ctlogs" -d broken.es 'a' </dev/null 2>&1)
 chk "a cache without its header: no arithmetic error" bash -c '! grep -qi "syntax error" <<< "$1" && grep -q "^broken.es" <<< "$1"' _ "$out"
-out=$(for i in 1 2 3 4 5 6 7 8; do "$L/ctlogs" -f -d bbva.es '^web' >/dev/null 2>"$SB/race.$i" & done; wait; cat "$SB"/race.*)
+out=$(for i in 1 2 3 4 5 6 7 8; do "$L/ctlogs" -f -d example.com '^web' >/dev/null 2>"$SB/race.$i" & done; wait; cat "$SB"/race.*)
 chk "runs at the same time: each its own temporary file" bash -c '! grep -q "could not write" <<< "$1" && grep -q "complete=yes" "$2" && [ "$(grep -vc "^#" "$2")" = 6 ]' _ "$out" "$C"
 out=$("$L/ctlogs" 'jira.*' 2>&1)
 chk "no domain in the regex: asks for -d"   grep -q "name it with -d" <<< "$out"
 echo badkey12345 > "$K"
-out=$("$L/ctlogs" -f 'jira.*bbva\.es' 2>&1)
-chk "a revoked key: get a new one, anonymous meanwhile" bash -c 'grep -q "account.ctlogs.dev/dashboard" <<< "$1" && grep -q "ctlogs --key" <<< "$1" && grep -qx jira.bbva.es <<< "$1"' _ "$out"
+out=$("$L/ctlogs" -f 'jira.*example\.com' 2>&1)
+chk "a revoked key: get a new one, anonymous meanwhile" bash -c 'grep -q "account.ctlogs.dev/dashboard" <<< "$1" && grep -q "ctlogs --key" <<< "$1" && grep -qx jira.example.com <<< "$1"' _ "$out"
 kill "$api_pid" 2>/dev/null; unset CTLOGS_API
 
 echo "== 9. canreach (local servers, .invalid names, a ctlogs cache)"

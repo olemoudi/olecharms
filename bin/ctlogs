@@ -5,7 +5,7 @@
 #
 # ctlogs.dev has no regex search: it lists the hostnames under a domain
 # (/v1/hosts, 100 a page). So ctlogs takes the domain from the literal end of
-# the regex ('jira.*bbva\.es' → bbva.es), lists every hostname under it and
+# the regex ('jira.*example\.com' → example.com), lists every hostname under it and
 # keeps those the regex matches (jq's test(): Oniguruma, like PCRE; case
 # ignored; not anchored, as in grep). -d names the domain when the regex does
 # not end in one.
@@ -66,7 +66,7 @@ The API key is kept in ${KEY_FILE/#$HOME/\~} (CTLOGS_API_KEY wins).
 Get one at $DASHBOARD
 
 Examples:
-  ctlogs 'jira.*bbva\.es'      jira.bbva.es, jira.pre.bbva.es, *.jira.bbva.es ...
+  ctlogs 'jira.*example\.com'      jira.example.com, jira.pre.example.com, *.jira.example.com ...
   ctlogs example.com           everything under a domain (up to 20 pages)
   ctlogs -d example.com '^(vpn|sso)\d*\.'      the domain apart from the regex
   ctlogs -c 'jira'             every cached domain, no API call, no credits
@@ -228,7 +228,7 @@ load_key() {
     [ -n "$KEY" ] || note "going on without a key, like the website: first page only"
 }
 
-# The literal end of a regex, as a domain: 'jira.*bbva\.es' → bbva.es.
+# The literal end of a regex, as a domain: 'jira.*example\.com' → example.com.
 # Walks back from the end over letters, digits, '-', '\.' and a bare '.'
 # between two label characters; stops at anything else.
 domain_from_regex() {

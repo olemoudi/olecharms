@@ -73,8 +73,12 @@ grep -E '\[-\]|Windows|gVim|_vimrc|fonts' "$S/u1.log" | sed 's/^/    /'
 VF=$WSB/home/vimfiles
 chk "_vimrc created with marker + source line" bash -c "tr -d '\r' < '$WSB/home/_vimrc' | grep -qx 'source ~/vimfiles/olecharms/olevimrc.vim'"
 chk "_vimrc uses CRLF"                    grep -q $'\r$' "$WSB/home/_vimrc"
-n=$(ls "$VF/bundle" | wc -l); chk "9 plugins copied to vimfiles\\bundle ($n)" test "$n" -eq 9
-chk "every copy stamped as managed"       test "$(ls "$VF"/bundle/*/.olecharms-managed | wc -l)" -eq 9
+n=$(ls "$VF/bundle" | wc -l); chk "7 plugins copied to vimfiles\\bundle ($n)" test "$n" -eq 7
+chk "every copy stamped as managed"       test "$(ls "$VF"/bundle/*/.olecharms-managed | wc -l)" -eq 7
+off=$(for d in "$H"/.vim/bundle/*; do n=${d##*/}; [ "$(git -C "$d" rev-parse HEAD)" = "$(awk -v n="$(git -C "$d" remote get-url origin)" '$1 == n { print $2 }' "$SB/repo/plugins.lock")" ] || echo "$n"; done)
+chk "every plugin at its pinned version ($off)" test -z "$off"
+off=$(for d in "$H"/.vim/bundle/*; do diff -r --strip-trailing-cr -x .git -x tags "$d" "$SB/repo/vimthings/bundle/${d##*/}" >/dev/null || echo "${d##*/}"; done)
+chk "the offline copies are those versions ($off)" test -z "$off"
 chk "no .git copied to Windows"           test -z "$(find "$VF/bundle" -name .git -maxdepth 2)"
 chk "pathogen + olevimrc + undo/swap dirs" test -f "$VF/autoload/pathogen.vim" -a -f "$VF/olecharms/olevimrc.vim" -a -d "$VF/undodir" -a -d "$VF/swapfiles"
 chk "local conf template created"         test -f "$H/.config/olecharms/packages.local.conf"

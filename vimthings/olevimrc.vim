@@ -427,28 +427,6 @@ elseif executable('ag')
     let g:ctrlp_use_caching = 0
 endif
 
-""" python-mode
-" let g:pymode_options_max_line_length = 119
-" do not autoopen quickfix window when errors are found
-" let g:pymode_lint_cwindow = 0
-" let g:pymode_python = 'python'
-" leave lint to syntastic
-" let g:pymode_lint = 0
-" let g:pymode_lint_write = 0
-
-""" syntastic
-let g:syntastic_always_populate_loc_list = 1
-let g:syntastic_auto_loc_list = 0
-let g:syntastic_check_on_open = 0
-let g:syntastic_check_on_wq = 0
-nmap <leader>S :SyntasticToggleMode<CR>
-nmap <leader>s :SyntasticCheck<CR>
-
-""" jedi 
-" I dont want the docstring window of jedi
-" autocmd FileType python setlocal completeopt-=preview
-
-
 """ vim-airline
 let g:airline_powerline_fonts = 1
 if !exists('g:airline_symbols')

@@ -154,6 +154,43 @@ for sh in zsh bash; do for c in copy each mkcd mksh serveit tempe wt; do
   chk "$sh: $c -h: examples, exit 0"        bash -c '[ "$1" = 0 ] && grep -q "^Examples:" <<< "$2"' _ "$rc" "$out"
 done; done
 
+# serveit: 127.0.0.2 reaches only what listens on every address
+sv() { # shell, arguments: "local=<yes|no> other=<yes|no>"
+  python3 -I - "$R/shell/serveit.sh" "$@" <<'PYT'
+import os, signal, socket, subprocess, sys, time
+s = socket.socket(); s.bind(("127.0.0.1", 0)); port = s.getsockname()[1]; s.close()
+p = subprocess.Popen([sys.argv[2], "-c", '. "$0"; serveit "$@"', sys.argv[1], *sys.argv[3:], str(port)],
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+def up(a):
+    try: socket.create_connection((a, port), 1).close(); return "yes"
+    except OSError: return "no"
+for _ in range(100):
+    if up("127.0.0.1") == "yes": break
+    time.sleep(.1)
+print("local=" + up("127.0.0.1"), "other=" + up("127.0.0.2"))
+os.killpg(p.pid, signal.SIGTERM)
+PYT
+}
+for sh in zsh bash; do
+  chk "$sh: serveit: this machine only"      test "$(sv $sh)" = "local=yes other=no"
+  chk "$sh: serveit --lan: every address"    test "$(sv $sh --lan)" = "local=yes other=yes"
+done
+SV=$SB/svbin; for c in python npx ruby php; do
+  rm -rf "$SV"; mkdir -p "$SV"; printf '#!/bin/sh\necho "$@"\n' > "$SV/$c"; chmod +x "$SV/$c"; ln -s "$(command -v sh)" "$SV/sh"
+  out=$(PATH=$SV /bin/bash -c '. "$0"; serveit 9000; serveit --lan 9000' "$R/shell/serveit.sh" 2>/dev/null)
+  chk "serveit with $c: the address is given" bash -c 'grep -q "127\.0\.0\.1[ :].*9000\|127\.0\.0\.1:9000" <<< "$1" && [ "$(grep -c "0\.0\.0\.0" <<< "$1")" = 1 ]' _ "$out"
+done
+out=$(bash -c '. "$0"; serveit .' "$R/shell/serveit.sh" 2>&1); rc=$?
+chk "serveit .: not a port, nothing served"  bash -c '[ "$1" = 2 ] && grep -q "not a port" <<< "$2"' _ "$rc" "$out"
+
+out=$(bash "$R/olecharms.sh" vim 2>&1); names=$(bash -c '. "$1"; printf "%s\n" "${VIM_PLUGINS[@]%%|*}"' _ "$R/packages.conf")
+chk "olecharms vim: every plugin, with notes" bash -c '[ -n "$2" ] && ! grep -q "(no notes)" <<< "$1" && for n in $2; do grep -q "$n.* [a-z]" <<< "$1" || exit 1; done' _ "$out" "$names"
+chk "no notes about plugins that are gone"  test "$(sed -n 's/^== \([^:]*\):.*/\1/p' "$R/vimthings/plugins.txt" | sort)" = "$(sort <<< "$names")"
+out=$(bash "$R/olecharms.sh" vim Vim-Surround 2>&1)
+chk "olecharms vim <plugin>: only its keys" bash -c '[ "$(head -n 1 <<< "$1" | grep -c "surround.*: change")" = 1 ] && grep -q "ysiw" <<< "$1" && ! grep -q "NERDTree\|Gdiffsplit" <<< "$1"' _ "$out"
+out=$(bash "$R/olecharms.sh" vim nothere 2>&1); rc=$?
+chk "an unknown one: said, and it fails"    bash -c '[ "$1" != 0 ] && grep -q "No vim plugin called" <<< "$2"' _ "$rc" "$out"
+
 echo "== 5. tempe and wt"
 out=$(bash -c "source '$R/shell/tempe.sh'; tempe proj >/dev/null; pwd")
 chk "tempe: a new folder in the temp dir"   bash -c '[ -d "$1" ] && case "$1" in "${TMPDIR:-/tmp}"/proj.*) ;; *) exit 1 ;; esac' _ "$out"

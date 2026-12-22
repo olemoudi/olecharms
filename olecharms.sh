@@ -110,6 +110,12 @@ LAST_PULL_FILE="$OLECHARMS_STATE_DIR/last-pull"
 SHARED_SEEN_FILE="$OLECHARMS_STATE_DIR/shared-seen"
 # Plugins olecharms cloned, so dropping one from packages.conf retires it
 MANAGED_PLUGINS_FILE="$OLECHARMS_STATE_DIR/managed-plugins"
+# The version each third-party repository is pinned to; the second file is for
+# plugins of packages.local.conf. A version is proposed only when upstream has
+# had it for PIN_MIN_DAYS: time for others to notice a stolen account.
+PINS_FILE="$SCRIPT_DIR/plugins.lock"
+LOCAL_PINS_FILE="$(dirname "$LOCAL_CONF_FILE")/plugins.lock"
+PIN_MIN_DAYS=180
 # Shell history kept by olecharms (config shell_history), one file per shell
 HISTORY_DIR="$OLECHARMS_STATE_DIR/history"
 # Stamped into every generated script; `doctor` flags older ones.
@@ -317,11 +323,59 @@ checkout_pull() {
     return 0
 }
 
-clone_or_pull() {
+# The commit plugins.lock pins URL $1 to. Always a full hash: git checks what
+# it downloads against it, so nobody can put other code under that version.
+pin_of() {
+    local f c
+    for f in "$PINS_FILE" "$LOCAL_PINS_FILE"; do
+        [ -f "$f" ] || continue
+        c=$(awk -v u="$1" '$1 == u { print $2; exit }' "$f")
+        [[ "$c" =~ ^[0-9a-f]{40}$ ]] && { echo "$c"; return 0; }
+    done
+    return 1
+}
+
+# A new checkout of URL $1 at commit $2 in $3, which must not exist
+pin_clone() {
+    [ ! -e "$3" ] || return 1
+    if git init -q "$3" 2>/dev/null && git -C "$3" remote add origin "$1" 2>/dev/null &&
+       pin_move "$1" "$2" "$3"; then
+        return 0
+    fi
+    rm -rf -- "${3:?}"
+    return 1
+}
+
+# Put checkout $3 at commit $2 of URL $1. The caller has checked for changes.
+pin_move() {
+    git -C "$3" cat-file -e "$2^{commit}" 2>/dev/null ||
+        _git_net -C "$3" fetch -q --depth 1 "$1" "$2" 2>/dev/null || return 1
+    git -C "$3" checkout -q --detach "$2" 2>/dev/null &&
+        [ "$(git -C "$3" rev-parse HEAD 2>/dev/null)" = "$2" ]
+}
+
+# Take an existing checkout ($3) to its pinned version; $4 is its name
+pin_update() {
+    local url="$1" pin="$2" dest="$3" name="$4"
+    if [ -n "$(git -C "$dest" status --porcelain -uno 2>/dev/null)" ]; then
+        warn "$name has local changes; leaving it as it is (git -C \"$dest\" status)"
+        return 1
+    fi
+    [ "$(git -C "$dest" rev-parse HEAD 2>/dev/null)" = "$pin" ] && return 0
+    info "$name: to its pinned version, ${pin:0:7}..."
+    pin_move "$url" "$pin" "$dest" && return 0
+    warn "Could not fetch the pinned version of $name (offline?)"
+    return 1
+}
+
+# Install URL $1 in $2 at the version plugins.lock pins, never at whatever is
+# the latest: a plugin whose author's account is stolen stays out.
+fetch_pinned() {
     local url="$1"
     local dest="$2"
     local name="$3"
     local fallback="$4"  # optional bundled fallback path
+    local pin
 
     # Second guard for the rm -rf / mv below: dest is a plugin folder directly
     # under bundle/, or one of the fixed staging dirs — nothing else
@@ -331,31 +385,14 @@ clone_or_pull() {
         *) error "Refusing to manage $dest"; return 1 ;;
     esac
 
-    if [ -d "$dest/.git" ]; then
-        info "Updating $name..."
-        plugin_follow_default_branch "$dest" "$name" && return 0
-        if _git_net -C "$dest" pull --ff-only 2>/dev/null; then
-            return 0
-        fi
-        warn "git pull failed for $name, trying reset"
-        if _git_net -C "$dest" fetch origin 2>/dev/null; then
-            local branch
-            branch=$(git -C "$dest" symbolic-ref --short HEAD 2>/dev/null)
-            if [ -z "$branch" ]; then
-                # Detached HEAD: fall back to the remote's default branch
-                branch=$(git -C "$dest" symbolic-ref --short refs/remotes/origin/HEAD 2>/dev/null)
-                branch="${branch#origin/}"
-            fi
-            [ -z "$branch" ] && branch="master"
-            # reset --hard would silently throw away edits made to the plugin
-            if [ -n "$(git -C "$dest" status --porcelain 2>/dev/null)" ]; then
-                warn "$name has local changes; not resetting it (git -C \"$dest\" status)"
-                return 1
-            fi
-            git -C "$dest" reset --hard "origin/$branch" 2>/dev/null && return 0
-        fi
-        warn "Could not update $name (may be offline)"
+    if ! pin=$(pin_of "$url"); then
+        warn "$name has no pinned version, so it is not installed or updated: olecharms vim update picks a safe one"
         return 1
+    fi
+
+    if [ -d "$dest/.git" ]; then
+        pin_update "$url" "$pin" "$dest" "$name"
+        return
     fi
 
     # A copy we made from the bundled fallback on a previous offline run. Try to
@@ -365,7 +402,7 @@ clone_or_pull() {
     if [ -d "$dest" ] && [ -f "$dest/$BUNDLED_STAMP" ]; then
         local tmp_clone="${dest}.clone.$$"
         rm -rf "$tmp_clone"
-        if _git_net clone --depth 1 "$url" "$tmp_clone" 2>/dev/null; then
+        if pin_clone "$url" "$pin" "$tmp_clone"; then
             rm -rf "$dest"
             if mv "$tmp_clone" "$dest"; then
                 info "Replaced bundled $name with a fresh clone"
@@ -374,7 +411,6 @@ clone_or_pull() {
             error "Could not install fresh clone of $name"
             return 1
         fi
-        rm -rf "$tmp_clone"
         info "Keeping bundled copy of $name (offline)"
         return 0
     fi
@@ -392,10 +428,8 @@ clone_or_pull() {
     fi
 
     mkdir -p "$(dirname "$dest")"
-    info "Cloning $name..."
-    if _git_net clone --depth 1 "$url" "$dest" 2>/dev/null; then
-        return 0
-    fi
+    info "Installing $name ${pin:0:7}..."
+    pin_clone "$url" "$pin" "$dest" && return 0
 
     # Fallback to bundled copy
     if [ -n "$fallback" ] && [ -d "$fallback" ]; then
@@ -4183,7 +4217,7 @@ install_pathogen() {
 
     # No bundled fallback here: pathogen is a single file and the copy below
     # already reads it straight out of vimthings/autoload/.
-    clone_or_pull "$PATHOGEN_REPO" "$PATHOGEN_STAGING" "vim-pathogen"
+    fetch_pinned "$PATHOGEN_REPO" "$PATHOGEN_STAGING" "vim-pathogen"
 
     # Copy pathogen.vim to autoload
     if [ -f "$PATHOGEN_STAGING/autoload/pathogen.vim" ]; then
@@ -4223,7 +4257,7 @@ install_plugins() {
             error "Invalid plugin name '$name' in packages.conf (entry: $entry); skipped"
             continue
         fi
-        if ! clone_or_pull "$url" "$dest" "$name" "$fallback"; then
+        if ! fetch_pinned "$url" "$dest" "$name" "$fallback"; then
             [ -d "$dest" ] || error "Plugin $name is not installed and could not be fetched"
         fi
     done
@@ -4269,27 +4303,6 @@ plugins_retire_unlisted() {
     return 0
 }
 
-# Plugins are cloned from the remote's default branch. When upstream renames
-# it (master → main), the shallow single-branch clone keeps pulling the old
-# one: stale if upstream left it behind, failing if it was deleted. Follow the
-# remote's HEAD whenever it differs, over a clean tree only. Fails (and the
-# caller just pulls) when nothing needs following or the remote is unreachable.
-plugin_follow_default_branch() {
-    local dest="$1" name="$2" head cur
-    cur=$(git -C "$dest" symbolic-ref --short -q HEAD 2>/dev/null) || return 1
-    head=$(_git_net -C "$dest" ls-remote --symref origin HEAD 2>/dev/null |
-        awk '$1 == "ref:" { sub("^refs/heads/", "", $2); print $2; exit }')
-    [ -n "$head" ] && [ "$head" != "$cur" ] || return 1
-    if [ -n "$(git -C "$dest" status --porcelain 2>/dev/null)" ]; then
-        warn "$name: upstream's default branch is now $head, but the plugin has local changes; not switching"
-        return 1
-    fi
-    git -C "$dest" remote set-branches origin "$head" 2>/dev/null &&
-        _git_net -C "$dest" fetch -q --depth 1 origin "$head" 2>/dev/null &&
-        git -C "$dest" checkout -q -B "$head" "origin/$head" 2>/dev/null || return 1
-    info "$name: followed upstream's default branch rename to $head"
-}
-
 install_vimrc() {
     if [ -f "$VIMRC" ]; then
         # Count what is already there: our exact line, source lines pointing at
@@ -4328,7 +4341,7 @@ install_fonts() {
 
     # Try cloning the powerline fonts repo
     if [ -n "$POWERLINE_FONTS_REPO" ]; then
-        clone_or_pull "$POWERLINE_FONTS_REPO" "$FONTS_STAGING" "powerline-fonts" \
+        fetch_pinned "$POWERLINE_FONTS_REPO" "$FONTS_STAGING" "powerline-fonts" \
             "$BUNDLED_DIR/fonts/powerline"
     fi
 
@@ -5790,13 +5803,18 @@ parent_is_zsh() {
 
 # ─── Zsh extras ─────────────────────────────────────────────────────────────
 
-# Clone or fast-forward one zsh plugin into ZSH_EXTRAS_DIR. Never deletes:
+# Install one zsh plugin in ZSH_EXTRAS_DIR at its pinned version. Never deletes:
 # a folder there that is not a git checkout is left alone.
 zsh_extra_fetch() {
     local name="$1" url="$2" dest="$ZSH_EXTRAS_DIR/$1"
     case "$name" in ""|*/*|.*) error "Bad plugin name: $name"; return 1 ;; esac
+    local pin
+    if ! pin=$(pin_of "$url"); then
+        warn "$name has no pinned version in plugins.lock: not installed or updated"
+        return 1
+    fi
     if [ -d "$dest/.git" ]; then
-        _git_net -C "$dest" pull -q --ff-only 2>/dev/null || warn "Could not update $name (offline?)"
+        pin_update "$url" "$pin" "$dest" "$name"
         return 0
     fi
     if [ -e "$dest" ]; then
@@ -5804,8 +5822,7 @@ zsh_extra_fetch() {
         return 1
     fi
     info "Installing $name..."
-    _git_net clone -q --depth 1 "$url" "$dest" 2>/dev/null || {
-        rm -rf -- "${dest:?}" 2>/dev/null
+    pin_clone "$url" "$pin" "$dest" || {
         warn "Could not install $name (offline?); the next update tries again"
         return 1
     }
@@ -6163,8 +6180,27 @@ vimrc_own_lines() {
                 git -C "$SCRIPT_DIR" show "$h:vimthings/olevimrc.vim" 2>/dev/null
             done
         fi
-        # The copy older installs (configure.sh) pasted predates this repo
+        # The copy older installs (configure.sh) pasted predates this repo; and
+        # what was dropped since, for a checkout without its history
         cat <<'LEGACY_EOF'
+""" python-mode
+" let g:pymode_options_max_line_length = 119
+" do not autoopen quickfix window when errors are found
+" let g:pymode_lint_cwindow = 0
+" let g:pymode_python = 'python'
+" leave lint to syntastic
+" let g:pymode_lint = 0
+" let g:pymode_lint_write = 0
+""" syntastic
+let g:syntastic_always_populate_loc_list = 1
+let g:syntastic_auto_loc_list = 0
+let g:syntastic_check_on_open = 0
+let g:syntastic_check_on_wq = 0
+nmap <leader>S :SyntasticToggleMode<CR>
+nmap <leader>s :SyntasticCheck<CR>
+""" jedi 
+" I dont want the docstring window of jedi
+" autocmd FileType python setlocal completeopt-=preview
 set undodir=$HOME/vimfiles/undodir
 set directory=$HOME/vimfiles/swapfiles
 map <leader>v :sp $VIMRUNTIME/olevimrc.vim<CR><C-W>_
@@ -6245,7 +6281,7 @@ doctor_check_zsh_extras() {
 
 doctor_check_vim() {
     doc_section "Vim"
-    local d entry name dest missing=0 total=0
+    local d entry name dest missing=0 total=0 pin off=""
     for d in autoload bundle undodir swapfiles; do
         if [ ! -d "$VIM_DIR/$d" ]; then
             doc_fail "$VIM_DIR/$d missing"
@@ -6270,8 +6306,21 @@ doctor_check_vim() {
             missing=$((missing + 1))
         elif [ ! -d "$dest/.git" ]; then
             doc_warn "Plugin $name is a bundled copy (no git; updates when online)"
+        elif ! pin=$(pin_of "${entry#*|}"); then
+            doc_warn "Plugin $name has no pinned version: it is not updated"
+            doc_hint "olecharms vim update"
+        elif [ "$(git -C "$dest" rev-parse HEAD 2>/dev/null)" != "$pin" ]; then
+            off="$off $name"
+        elif [ -n "$(git -C "$dest" status --porcelain -uno 2>/dev/null)" ]; then
+            doc_warn "The files of plugin $name are not those of its version: changed on this machine"
+            doc_hint "git -C $(home_tilde "$dest") diff"
         fi
     done
+    if [ -n "$off" ]; then
+        doc_warn "Not at the version olecharms pins:$off"
+        doc_why "Only versions that have been public for $PIN_MIN_DAYS days are pinned, in case an author's account is stolen."
+        doc_hint "olecharms update"
+    fi
     if [ "$missing" -eq 0 ]; then
         doc_ok "$total/$total plugins installed"
     else
@@ -8033,6 +8082,217 @@ sync_news() {
     [ "$n" -le "$max" ] || echo "    and $((n - max)) more: git -C \"$SCRIPT_DIR\" log --oneline ${from:0:7}.."
 }
 
+# `olecharms vim [plugin]`: what each vim plugin is for and its keys, from
+# vimthings/plugins.txt ("== name: one line" and the details below it).
+vim_plugin_note() {     # name, "line" or "details"; fails when there is no entry
+    awk -v n="== $1:" -v what="$2" '
+        /^== / { on = (index($0, n) == 1)
+                 if (on) { found = 1; if (what == "line") print substr($0, length(n) + 2) }
+                 next }
+        on && what == "details" {
+            if ($0 == "") { blank = blank "\n"; next }      # none at the end
+            printf "%s%s\n", blank, $0; blank = "" }
+        END { exit !found }' "$BUNDLED_DIR/plugins.txt" 2>/dev/null
+}
+
+vim_plugin_version() {
+    local d="$VIM_DIR/bundle/$1"
+    if [ -d "$d/.git" ]; then
+        git -C "$d" log -1 --format='last change %cd (%h)' --date=format:%Y-%m-%d 2>/dev/null
+    elif [ -d "$d" ]; then echo "a copy without version"
+    else echo "not installed: olecharms update"
+    fi
+}
+
+# GitHub's API ($1: path); the answer goes to file $2
+pins_api() {
+    local code
+    code=$(curl -sS -L --connect-timeout 15 --max-time 60 -o "$2" -w '%{http_code}' \
+        -H 'Accept: application/vnd.github+json' "https://api.github.com/$1" 2>/dev/null) || code=000
+    case "$code" in
+        200) return 0 ;;
+        403|429)
+            # 60 an hour without an account, shared by everyone behind this IP
+            check_command gh && gh api "$1" > "$2" 2>/dev/null && return 0
+            PINS_ERR="GitHub allows no more queries for now: try again in an hour, or log in with gh" ;;
+        000) PINS_ERR="GitHub cannot be reached" ;;
+        *)   PINS_ERR="GitHub answered $code" ;;
+    esac
+    return 1
+}
+
+# What the default branch of github.com/$1 pointed to PIN_MIN_DAYS ago, in
+# PINS_FOUND. From GitHub's record of pushes, which has the time of its own
+# servers: the dates inside a commit are whatever its author writes, so an
+# attacker could pass a new one off as old. PINS_ERR on failure.
+pins_aged_commit() {
+    local slug="$1" tmp="$2" refs branch head cutoff n
+    PINS_FOUND="" PINS_ERR=""
+    refs=$(_git_net ls-remote --symref "https://github.com/$slug.git" HEAD 2>/dev/null)
+    branch=$(awk '$1 == "ref:" { sub("^refs/heads/", "", $2); print $2; exit }' <<< "$refs")
+    head=$(awk '$2 == "HEAD" && $1 != "ref:" { print $1; exit }' <<< "$refs")
+    [ -n "$branch" ] && [ -n "$head" ] || { PINS_ERR="its repository cannot be read"; return 1; }
+    pins_api "repos/$slug/activity?ref=refs/heads/$branch&time_period=year&direction=asc&per_page=100" "$tmp" || return 1
+    cutoff=$(( $(date +%s) - PIN_MIN_DAYS * 86400 ))
+    # The first push after that day says what was there before it
+    PINS_FOUND=$(jq -r --argjson c "$cutoff" '[.[] | select((.timestamp | fromdate) > $c)] | sort_by(.timestamp) | .[0].before // ""' "$tmp" 2>/dev/null) ||
+        { PINS_ERR="GitHub's answer was not understood"; return 1; }
+    if [ -z "$PINS_FOUND" ]; then
+        n=$(jq length "$tmp" 2>/dev/null)
+        [ "${n:-100}" -lt 100 ] || { PINS_ERR="too many pushes to tell: pin it by hand"; return 1; }
+        PINS_FOUND=$head        # nothing pushed since
+    fi
+    case "$PINS_FOUND" in
+        *[!0]*) ;;
+        *) PINS_ERR="its main branch is less than $PIN_MIN_DAYS days old"; PINS_FOUND=""; return 1 ;;
+    esac
+}
+
+# Write "URL commit date" in lock file $1, in the place of the URL's old line
+pins_write() {
+    local f="$1" tmp
+    mkdir -p "$(dirname "$f")" && tmp=$(mktemp) || return 1
+    [ ! -f "$f" ] || cat "$f" > "$tmp"
+    awk -v u="$2" -v l="$2 $3 $4" '$1 == u { if (!done) print l; done = 1; next } { print } END { if (!done) print l }' "$tmp" > "$tmp.new" &&
+        cat "$tmp.new" > "$f"
+    local rc=$?
+    rm -f "$tmp" "$tmp.new"
+    return $rc
+}
+
+# The copy in vimthings/ that offline installs use, at the version just pinned
+pins_bundle() {
+    local url="$1" pin="$2" entry name="" tmp
+    for entry in ${VIM_PLUGINS[@]+"${VIM_PLUGINS[@]}"}; do
+        [ "${entry#*|}" = "$url" ] && name=${entry%%|*}
+    done
+    [ "$url" = "$PATHOGEN_REPO" ] || plugin_name_valid "$name" || return 0
+    tmp=$(mktemp -d) || return 1
+    if ! pin_clone "$url" "$pin" "$tmp/new"; then rm -rf "$tmp"; return 1; fi
+    rm -rf "$tmp/new/.git"
+    if [ "$url" = "$PATHOGEN_REPO" ]; then
+        cp "$tmp/new/autoload/pathogen.vim" "$BUNDLED_DIR/autoload/pathogen.vim"
+    else
+        mkdir -p "$BUNDLED_DIR/bundle" && rm -rf "${BUNDLED_DIR:?}/bundle/${name:?}" && cp -r "$tmp/new" "$BUNDLED_DIR/bundle/$name"
+    fi
+    local rc=$?
+    rm -rf "$tmp"
+    return $rc
+}
+
+# `olecharms vim update`: show what changed up to PIN_MIN_DAYS ago in each
+# repository and, if accepted, pin it. Installs nothing by itself.
+pins_update() {
+    local cmd url slug pin tmp entry status n date failed=0 f
+    local -a urls=() news=()
+    for cmd in curl jq git; do
+        check_command "$cmd" || { error "olecharms vim update needs $cmd"; return 1; }
+    done
+    for entry in ${VIM_PLUGINS[@]+"${VIM_PLUGINS[@]}"} "${ZSH_EXTRA_PLUGINS[@]}"; do urls+=("${entry#*|}"); done
+    urls+=("$PATHOGEN_REPO")
+    [ -z "${POWERLINE_FONTS_REPO:-}" ] || urls+=("$POWERLINE_FONTS_REPO")
+    tmp=$(mktemp) || return 1
+    echo "Looking for versions that have been public for $PIN_MIN_DAYS days or more..."
+    for url in "${urls[@]}"; do
+        slug=${url#https://github.com/}; slug=${slug%.git}
+        if [ "$slug" = "${url%.git}" ]; then
+            warn "$url is not on GitHub: pin it by hand in $LOCAL_PINS_FILE (URL and full commit)"
+            continue
+        fi
+        if ! pins_aged_commit "$slug" "$tmp"; then
+            warn "$slug: $PINS_ERR"; failed=1; continue
+        fi
+        pin=$(pin_of "$url") || pin=""
+        [ "$PINS_FOUND" != "$pin" ] || continue
+        if [ -z "$pin" ]; then
+            pins_api "repos/$slug/commits/$PINS_FOUND" "$tmp" || { warn "$slug: $PINS_ERR"; failed=1; continue; }
+            date=$(jq -r '.commit.committer.date[:10]' "$tmp")
+            echo -e "\n${BOLD}$slug${NC}: pinned for the first time, at ${PINS_FOUND:0:7} ($date)"
+            echo "  https://github.com/$slug/tree/$PINS_FOUND"
+        else
+            pins_api "repos/$slug/compare/$pin...$PINS_FOUND" "$tmp" || { warn "$slug: $PINS_ERR"; failed=1; continue; }
+            status=$(jq -r .status "$tmp")
+            case "$status" in
+                ahead) ;;
+                behind) continue ;;     # pinned by hand to something newer
+                *) warn "$slug: its history was rewritten and no longer contains the pinned version. Not touched: find out why first."
+                   failed=1; continue ;;
+            esac
+            n=$(jq -r .total_commits "$tmp")
+            date=$(jq -r '.commits[-1].commit.committer.date[:10]' "$tmp")
+            echo -e "\n${BOLD}$slug${NC}: ${pin:0:7} → ${PINS_FOUND:0:7} ($date), $n commit(s)"
+            # Without control characters: the text is a stranger's
+            jq -r '.commits[-10:] | reverse | .[] | "    " + (.commit.message | split("\n")[0] | gsub("[[:cntrl:]]"; "") | .[:90])' "$tmp"
+            [ "$n" -le 10 ] || echo "    and $((n - 10)) more"
+            echo "  Read the changes: https://github.com/$slug/compare/${pin:0:12}...${PINS_FOUND:0:12}"
+        fi
+        [[ "$date" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || date=-
+        news+=("$url $PINS_FOUND $date")
+    done
+    rm -f "$tmp"
+    echo ""
+    if [ ${#news[@]} -eq 0 ]; then
+        [ "$failed" -eq 0 ] || { warn "Some could not be checked; the rest have nothing new"; return 1; }
+        info "Nothing new: every version is the latest one that old"
+        return 0
+    fi
+    confirm_default_no "Pin these ${#news[@]} version(s)?" || { info "Nothing changed"; return 0; }
+    for entry in "${news[@]}"; do
+        read -r url pin date <<< "$entry"
+        f=$LOCAL_PINS_FILE
+        # What every machine shares goes in the checkout, with its offline copy
+        if grep -qF "$url\"" "$CONF_FILE" "$SCRIPT_DIR/olecharms.sh"; then
+            f=$PINS_FILE
+            pins_bundle "$url" "$pin" || { error "Could not download ${url##*/} at ${pin:0:7}: not pinned"; failed=1; continue; }
+        fi
+        pins_write "$f" "$url" "$pin" "$date" || { error "Could not write $f"; return 1; }
+    done
+    info "Pinned. Install them with: olecharms update"
+    echo "  For your other machines, commit and push $(home_tilde "$PINS_FILE") and vimthings/"
+    return "$failed"
+}
+
+cmd_vim() {
+    local entry name url want note
+    case "${1:-}" in -h|--help) ;; *) load_config || return 1 ;; esac
+    case "${1:-}" in
+        -h|--help)
+            echo "Usage: olecharms vim [plugin]     what each vim plugin is for, and its keys"
+            echo "       olecharms vim update       look for newer versions, at least $PIN_MIN_DAYS days old, and"
+            echo "                                  pin them if you accept (zsh's plugins too)"
+            echo ""
+            echo "Examples:"
+            echo "  olecharms vim               all of them, one line each"
+            echo "  olecharms vim surround      how to use one"
+            return 0 ;;
+        "")
+            echo -e "${BOLD}Vim plugins${NC}"
+            echo ""
+            for entry in ${VIM_PLUGINS[@]+"${VIM_PLUGINS[@]}"}; do
+                name="${entry%%|*}"
+                note=$(vim_plugin_note "$name" line) || note="(no notes) ${entry#*|}"
+                printf "  ${GREEN}%-11s${NC} %s\n" "$name" "$note"
+            done
+            echo ""
+            echo "How to use one: olecharms vim <plugin>     e.g. olecharms vim surround"
+            return 0 ;;
+        update) pins_update; return ;;
+    esac
+    want=$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')
+    for entry in ${VIM_PLUGINS[@]+"${VIM_PLUGINS[@]}"}; do
+        name="${entry%%|*}"; url="${entry#*|}"; url="${url%.git}"
+        # Also by the name of its repository: vim-fugitive, ctrlp.vim
+        case "$want" in "$name"|"${url##*/}") ;; *) continue ;; esac
+        echo -e "${BOLD}$name${NC}: $(vim_plugin_note "$name" line || echo "no notes about it here")"
+        echo ""
+        vim_plugin_note "$name" details && echo ""
+        echo "$url — $(vim_plugin_version "$name")"
+        return 0
+    done
+    error "No vim plugin called '$1' (olecharms vim lists them)"
+    return 1
+}
+
 # `olecharms version`: to compare machines. Offline: nothing is fetched.
 cmd_version() {
     local v up ahead behind n last
@@ -8196,6 +8456,8 @@ cmd_help() {
     echo "  version   This checkout's version (r<number>: the higher, the newer), to compare"
     echo "            machines"
     echo "  status    Show what's installed with version info"
+    echo "  vim       What each vim plugin is for and its keys: olecharms vim [plugin]."
+    echo "            'vim update' looks for newer versions of them, $PIN_MIN_DAYS days old at least"
     echo "  config    Interactive menu: downloads cleanup, paranoid mode, Windows sync (WSL),"
     echo "            settings shared by all your machines, zsh extras (fzf...), shell"
     echo "            history, instructions for coding agents, mise"
@@ -8803,6 +9065,7 @@ main() {
         doctor|check) shift; cmd_doctor "$@" || cmd_rc=$? ;;
         status)  cmd_status || cmd_rc=$? ;;
         version|--version|-v) cmd_version || cmd_rc=$? ;;
+        vim)     shift; cmd_vim "$@" || cmd_rc=$? ;;
         config)  cmd_config || cmd_rc=$? ;;
         cleanup) shift; cmd_cleanup "$@" || cmd_rc=$? ;;
         windows) shift; cmd_windows "$@" || cmd_rc=$? ;;

@@ -1,3 +1,5 @@
+" MIT License. Copyright (c) 2013-2026 Bailey Ling, Christian Brabandt et al.
+" Plugin: https://github.com/neomake/neomake
 " vim: et ts=2 sts=2 sw=2
 
 if !exists(':Neomake')

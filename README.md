@@ -37,6 +37,8 @@ olecharms update        # pull the latest changes and re-apply everything
 olecharms sync          # quicker: pull and refresh, no packages or plugins; says what is new
 olecharms version       # r<number>: the higher, the newer; to compare machines
 olecharms doctor --fix  # find what is broken and repair it (asks first)
+olecharms vim           # what each vim plugin is for; olecharms vim surround: how to use it
+olecharms vim update    # newer plugin versions, only those public for 180 days; asks first
 olecharms proxy set http://host:8080  # HTTP(S)_PROXY and http(s)_proxy in every shell (off: remove)
 olecharms config        # downloads cleanup, paranoid mode, shared settings, zsh extras
 olecharms help          # every command

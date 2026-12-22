@@ -78,7 +78,8 @@ git init -q --bare "$SB/plug.git"; git clone -q "$SB/plug.git" "$SB/plugwork" 2>
 git clone -q "$SB/plug.git" "$H/.vim/bundle/myplug"
 echo "my tweak" >> "$H/.vim/bundle/myplug/p.vim"
 (cd "$SB/plugwork" && echo v2 > p.vim && git -c user.name=t -c user.email=t@t commit -qam v2 && git push -q origin HEAD:master 2>/dev/null)
-lib "clone_or_pull '$SB/plug.git' '$H/.vim/bundle/myplug' myplug" >/dev/null
+mkdir -p "$H/.config/olecharms"; echo "$SB/plug.git $(git -C "$SB/plugwork" rev-parse HEAD) -" > "$H/.config/olecharms/plugins.lock"
+lib "fetch_pinned '$SB/plug.git' '$H/.vim/bundle/myplug' myplug" >/dev/null
 chk "local tweak still there"               grep -q 'my tweak' "$H/.vim/bundle/myplug/p.vim"
 
 echo "== F. checkout_pull never destroys local work"
@@ -175,11 +176,11 @@ chk "other files in swapfiles kept"         test -e "$H/.vim/swapfiles/keep.md"
 chk "subfolders not descended"              test -e "$H/.vim/undodir/sub/%deep"
 lib 'disable_paranoid_mode' >/dev/null
 
-echo "== L. clone_or_pull refuses anything but a plugin folder (second guard)"
+echo "== L. fetch_pinned refuses anything but a plugin folder (second guard)"
 mkdir -p "$SB/notaplugin"; echo x > "$SB/notaplugin/data"
-lib "clone_or_pull 'https://example.invalid/x.git' '$SB/notaplugin' x" >/dev/null
+lib "fetch_pinned 'https://example.invalid/x.git' '$SB/notaplugin' x" >/dev/null
 chk "outside bundle/: untouched"            test -e "$SB/notaplugin/data"
-lib "clone_or_pull 'https://example.invalid/x.git' '$H/.vim/bundle/' x" >/dev/null
+lib "fetch_pinned 'https://example.invalid/x.git' '$H/.vim/bundle/' x" >/dev/null
 chk "bundle/ itself: untouched"             test -e "$H/.vim/bundle/keepme/plugin.vim"
 
 echo; echo "RESULT: $pass passed, $fail failed"

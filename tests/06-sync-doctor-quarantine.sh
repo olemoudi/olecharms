@@ -1,6 +1,6 @@
 #!/bin/bash
 # QoL: sync, doctor checkout checks, daily doctor, quarantine + restore,
-# paranoid HISTFILE/histories, plugin retirement, default-branch rename.
+# paranoid HISTFILE/histories, plugin retirement, pinned plugin versions.
 # Sandboxed HOME; git remotes are bare repos inside the sandbox.
 . "$(dirname "$0")/lib/sandbox.sh" || exit 1
 H=$SB/home D=$SB/win/Downloads R=$SB/repo
@@ -140,25 +140,81 @@ out=$(lib 'VIM_PLUGINS=("p1|u"); plugins_retire_unlisted')
 chk "mass retirement refused"                grep -q 'not retiring them in one go' <<< "$out"
 chk "  nothing moved"                        test -d "$H/.vim/bundle/p2" -a -d "$H/.vim/bundle/p5"
 
-echo "== H. plugin follows upstream default-branch rename"
-git init -q --bare "$SB/plugr.git"; git clone -q "$SB/plugr.git" "$SB/plugrw" 2>/dev/null
-(cd "$SB/plugrw" && git checkout -q -b master && echo v1 > p.vim && git add p.vim && gc commit -qm v1 && git push -q origin master 2>/dev/null)
-git -C "$SB/plugr.git" symbolic-ref HEAD refs/heads/master
-git clone -q --depth 1 "file://$SB/plugr.git" "$H/.vim/bundle/rplug"
-(cd "$SB/plugrw" && git checkout -q -b main && echo v2 > p.vim && gc commit -qam v2 && git push -q origin main 2>/dev/null)
-# upstream switches its default to main; the old master stays behind, stale
-git -C "$SB/plugr.git" symbolic-ref HEAD refs/heads/main
-lib "clone_or_pull 'file://$SB/plugr.git' '$H/.vim/bundle/rplug' rplug" >/dev/null
-chk "now on main"                            test "$(git -C "$H/.vim/bundle/rplug" symbolic-ref --short HEAD)" = main
-chk "with the new content"                   grep -q v2 "$H/.vim/bundle/rplug/p.vim"
-out=$(lib "clone_or_pull 'file://$SB/plugr.git' '$H/.vim/bundle/rplug' rplug")
-# a second plugin whose old branch was deleted outright
-git clone -q --depth 1 -b master "file://$SB/plugr.git" "$H/.vim/bundle/rplug3" 2>/dev/null
-git -C "$SB/plugrw" push -q origin --delete master 2>/dev/null
-chk "(old master really deleted upstream)"   bash -c "! git -C '$SB/plugr.git' rev-parse -q --verify refs/heads/master >/dev/null"
-lib "clone_or_pull 'file://$SB/plugr.git' '$H/.vim/bundle/rplug3' rplug3" >/dev/null
-chk "deleted-branch case also on main"       test "$(git -C "$H/.vim/bundle/rplug3" symbolic-ref --short HEAD)" = main
-chk "next update: plain pull, no switch"     bash -c "! grep -q 'followed' <<< \"\$1\"" _ "$out"
+echo "== H. plugins stay at their pinned version (plugins.lock)"
+LK=$H/.config/olecharms/plugins.lock; mkdir -p "$H/.config/olecharms"
+W=$SB/up/me/plug; U=https://github.com/me/plug.git; P=$H/.vim/bundle/plug
+mkdir -p "$SB/up/me"; git init -q -b main "$W"
+git config --global "url.file://$SB/up/.insteadOf" https://github.com/
+ln -s plug "$SB/up/me/plug.git"
+cm() { (cd "$W" && echo "$1" > p.vim && git add p.vim && GIT_COMMITTER_DATE="$2" gc commit -qm "$1" --date "$2" && git rev-parse HEAD); }
+c1=$(cm v1 2020-01-01T00:00:00Z); c2=$(cm v2 2021-01-01T00:00:00Z)
+c3=$(cm evil 2021-02-01T00:00:00Z)          # pushed today, dated years ago
+fp() { lib "fetch_pinned '$U' '$P' plug"; }
+out=$(fp)
+chk "no pinned version: not installed, said" bash -c '[ ! -e "$1" ] && grep -q "no pinned version" <<< "$2"' _ "$P" "$out"
+echo "$U $c1 2020-01-01" > "$LK"; fp >/dev/null
+chk "installed at the pin, not the latest"  test "$(cat "$P/p.vim" 2>/dev/null)" = v1
+fp >/dev/null
+chk "another update: still there"           test "$(git -C "$P" rev-parse HEAD)" = "$c1"
+git -C "$P" fetch -q "$W" main; git -C "$P" checkout -q "$c3"
+out=$(lib "VIM_PLUGINS=('plug|$U'); DOC_OK=0 DOC_WARN=0 DOC_FAIL=0; doctor_check_vim")
+chk "doctor: says it is at another version" grep -q "Not at the version olecharms pins: plug" <<< "$out"
+fp >/dev/null
+chk "a newer one installed before: back to the pin" test "$(cat "$P/p.vim")" = v1
+echo hacked >> "$P/p.vim"
+out=$(lib "VIM_PLUGINS=('plug|$U'); DOC_OK=0 DOC_WARN=0 DOC_FAIL=0; doctor_check_vim")
+chk "doctor: files changed on this machine" grep -q "The files of plugin plug are not those of its version" <<< "$out"
+rm -rf "$P"; echo "$U ${c1%????}0000 -" > "$LK"; out=$(fp)
+chk "a commit that does not exist: nothing installed" test ! -e "$P"
+echo "$U main -" > "$LK"; out=$(fp)
+chk "a branch is not a version"             bash -c '[ ! -e "$1" ] && grep -q "no pinned version" <<< "$2"' _ "$P" "$out"
+
+echo "== I. olecharms vim update: only what was public 180 days ago"
+if ! command -v jq >/dev/null; then echo "  (skipped: no jq)"; else
+# GitHub's answers: the pushes from $SB/pushes, the rest from the repository
+cat > "$SB/bin/curl" <<'EOF'
+#!/bin/bash
+while [ $# -gt 0 ]; do case "$1" in -o) o=$2; shift ;; https:*) u=$1 ;; esac; shift; done
+[ -z "$API_CODE" ] || { echo '{}' > "$o"; printf '%s' "$API_CODE"; exit 0; }
+cj() { git -C "$W" log --reverse --format='{"commit":{"message":"%s","committer":{"date":"%cI"}}}' "$@" | jq -s .; }
+case "$u" in
+  */activity*) cat "$SB/pushes" ;;
+  */compare/*) r=${u##*/}; a=${r%...*} b=${r#*...}
+     if git -C "$W" merge-base --is-ancestor "$a" "$b"; then s=ahead
+     elif git -C "$W" merge-base --is-ancestor "$b" "$a"; then s=behind; else s=diverged; fi
+     cj "$a..$b" | jq --arg s "$s" '{status: $s, total_commits: length, commits: .}' ;;
+  */commits/*) cj -1 "${u##*/}" | jq '.[0]' ;;
+esac > "$o"
+printf 200
+EOF
+printf '#!/bin/sh\nexit 1\n' > "$SB/bin/gh"; chmod +x "$SB/bin/curl" "$SB/bin/gh"; export W SB
+push() { printf '{"before":"%s","after":"%s","timestamp":"%s"}' "$1" "$2" "$(date -u -d "$3 days ago" +%Y-%m-%dT%H:%M:%SZ)"; }
+up() { lib "VIM_PLUGINS=('plug|$U'); ZSH_EXTRA_PLUGINS=(); PATHOGEN_REPO=$U; POWERLINE_FONTS_REPO=; pins_update <<< '$1'"; }
+pin() { awk '{print $2}' "$LK"; }
+echo "$U $c1 2020-01-01" > "$LK"
+echo "[$(push "$c1" "$c2" 200),$(push "$c2" "$c3" 0)]" > "$SB/pushes"
+out=$(up n)
+chk "shows the change; no: nothing written" bash -c 'grep -q "^    v2" <<< "$1" && ! grep -q evil <<< "$1" && [ "$2" = "$3" ]' _ "$out" "$(pin)" "$c1"
+up y >/dev/null
+chk "pushed today with an old date: not offered" test "$(pin)" = "$c2"
+out=$(up y)
+chk "again: nothing new"                    grep -q "Nothing new" <<< "$out"
+echo "[$(push "$c1" "$c2" 200),$(push "$c2" "$c3" 179)]" > "$SB/pushes"; up y >/dev/null
+chk "179 days: not yet"                     test "$(pin)" = "$c2"
+echo "[$(push "$c1" "$c2" 200),$(push "$c2" "$c3" 181)]" > "$SB/pushes"; up y >/dev/null
+chk "181 days: yes"                         test "$(pin)" = "$c3"
+(cd "$W" && git checkout -q --orphan other && echo x > p.vim && git add p.vim && gc commit -qm rewritten && git branch -M main)
+echo "[]" > "$SB/pushes"; out=$(up y)
+chk "history rewritten: refused, and said"  bash -c 'grep -q "history was rewritten" <<< "$1" && [ "$2" = "$3" ]' _ "$out" "$(pin)" "$c3"
+echo "[$(push 0000000000000000000000000000000000000000 "$c3" 5)]" > "$SB/pushes"; out=$(up y)
+chk "a repository created again: refused"   bash -c 'grep -q "less than 180 days old" <<< "$1" && [ "$2" = "$3" ]' _ "$out" "$(pin)" "$c3"
+export API_CODE=403; out=$(up y); unset API_CODE
+chk "no quota left: said, nothing changed"  bash -c 'grep -q "try again in an hour" <<< "$1" && ! grep -q "Nothing new:" <<< "$1" && [ "$2" = "$3" ]' _ "$out" "$(pin)" "$c3"
+rm -f "$SB/bin/curl" "$SB/bin/gh"
+fi
+miss=$(bash -c '. "$1/packages.conf"; eval "$(sed -n "/^ZSH_EXTRA_PLUGINS=(/,/^)/p" "$1/olecharms.sh")"
+  for u in "${VIM_PLUGINS[@]#*|}" "${ZSH_EXTRA_PLUGINS[@]#*|}" "$PATHOGEN_REPO" "$POWERLINE_FONTS_REPO"; do grep -qE "^$u [0-9a-f]{40} " "$1/plugins.lock" || echo "$u"; done' _ "$R")
+chk "everything olecharms installs is pinned ($miss)" test -z "$miss"
 
 echo; echo "RESULT: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

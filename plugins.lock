@@ -1,0 +1,16 @@
+# The exact version of everything olecharms takes from other people's
+# repositories to run in vim and zsh: URL, commit, date it was written.
+# `olecharms update` installs these and nothing newer. `olecharms vim update`
+# proposes newer ones, always what upstream already had 180 days ago.
+# To get a fix sooner, read it and write its full commit here by hand.
+https://github.com/vim-airline/vim-airline.git 9e0beefd6e28c92d876559f07d8595f454c08cb7 2026-06-07
+https://github.com/ctrlpvim/ctrlp.vim.git 3739dcd638f457559d5a1ae1e398276175694e4b 2026-04-05
+https://github.com/easymotion/vim-easymotion.git b3cfab2a6302b3b39f53d9fd2cd997e1127d7878 2022-04-04
+https://github.com/tpope/vim-fugitive.git 3b753cf8c6a4dcde6edee8827d464ba9b8c4a6f0 2026-03-07
+https://github.com/preservim/nerdtree.git 690d061b591525890f1471c6675bcb5bdc8cdff9 2025-09-26
+https://github.com/ervandew/supertab.git 8705ae0e43b34339c06328fa6dab24ecaf21aab6 2025-04-26
+https://github.com/tpope/vim-surround.git 3d188ed2113431cf8dac77be61b842acb64433d9 2022-10-25
+https://github.com/zsh-users/zsh-autosuggestions.git 85919cd1ffa7d2d5412f6d3fe437ebdbeeec4fc5 2025-06-24
+https://github.com/zsh-users/zsh-syntax-highlighting.git 1d85c692615a25fe2293bdd44b34c217d5d2bf04 2026-02-08
+https://github.com/tpope/vim-pathogen.git ac4dd9494fa9008754e49dff85bff1b5746c89b4 2022-08-24
+https://github.com/powerline/fonts.git a029626780dd4af32f15a3e708a5b00528c22f1d 2024-03-22

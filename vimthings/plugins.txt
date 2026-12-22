@@ -1,0 +1,76 @@
+# What each vim plugin is for: olecharms vim [plugin]
+# "== name: one line", then the details as they are printed. One entry for
+# each plugin of packages.conf; the keys are those of olevimrc.vim (leader: ,).
+
+== airline: the coloured status bar at the bottom and the open files at the top
+Shows the mode (NORMAL, INSERT...), git branch, file, type and position. The
+bar at the top lists your open files (buffers).
+Nothing to learn: it is always there.
+
+  Ctrl-n / Ctrl-b      next / previous file of the top bar
+  ,c                   close this file, keep the window
+
+If you see odd boxes instead of arrows, the terminal is not using the font
+"DejaVu Sans Mono for Powerline".
+
+== ctrlp: open a file by typing a few letters of its name
+Finds files in the project without knowing the folder: "usctl" finds
+src/users/controller.py.
+
+  Ctrl-p or ,t         find a file
+  ,b                   among the files already open
+  ,T                   find, after reading the folder again
+
+In the list:
+  Ctrl-j / Ctrl-k      down / up
+  Enter                open it here
+  Ctrl-v / Ctrl-x      open it beside / below
+  Ctrl-t               open it in a tab
+  Esc                  leave
+
+== easymotion: jump to any word on the screen with a couple of keys
+Press the keys and every possible target gets a letter: type it and the
+cursor is there.
+
+  ,,w                  words after the cursor
+  ,,b                  words before it
+  ,,f and a letter     that letter, after the cursor
+  ,,s and a letter     that letter, anywhere
+  ,,j / ,,k            lines below / above
+
+== fugitive: git without leaving vim
+  :Git                 status; there: s stages, u unstages, = shows the diff,
+                       cc commits, g? lists every key
+  :Git blame           who changed each line, and when
+  :Gdiffsplit          this file beside its last version
+  :Git log             history
+  :Gwrite / :Gread     stage this file / throw away its changes
+  :Git <anything>      any git command
+
+== nerdtree: the folder tree on the left
+  ,D                   show or hide it
+  ,F                   show it at the file you are editing
+  ,N                   open it
+
+In the tree:
+  Enter or o           open the file or folder
+  s / i                open beside / below
+  I                    show hidden files
+  m                    menu: create, rename, delete, copy
+  ?                    every key
+
+== supertab: complete words with Tab
+While you write, Tab completes from the words of the open files; press it
+again for the next one.
+
+  Tab / Shift-Tab      next / previous suggestion
+  Ctrl-v Tab           a real tab
+
+== surround: change the quotes, brackets or tags around something
+  cs"'                 change "hello" to 'hello'
+  cs({                 change (x) to { x }; with } instead of {, no spaces
+  ds"                  remove the quotes
+  ysiw"                put quotes around the word
+  yss)                 brackets around the whole line
+  cst<p>               change the HTML tag to <p>
+  S"                   around the selected text (v first)

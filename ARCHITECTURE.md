@@ -17,6 +17,7 @@ olecharms/
 ├── olecharms.sh              # The single main script (all logic lives here)
 ├── README.md                  # Install command and everyday use
 ├── bootstrap.sh               # One-command setup of a new machine (git, clone, install)
+├── plugins.lock              # The commit each vim/zsh plugin, pathogen and the fonts are pinned to
 ├── packages.conf              # Shared config: packages, plugins, fonts, post-install commands
 ├── global-aliases.sh          # Global aliases (created by `alias add --global` / `aliaslast`), loaded on every machine
 │                              #   (per-machine additions: ~/.config/olecharms/packages.local.conf)
@@ -60,9 +61,7 @@ olecharms/
 │   │   ├── fugitive/
 │   │   ├── nerdtree/
 │   │   ├── supertab/
-│   │   ├── surround/
-│   │   ├── syntastic/
-│   │   └── vim-go/
+│   │   └── surround/
 │   └── fonts/
 │       └── powerline/         #   Bundled powerline fonts (30 families)
 ├── scripts/                   # Generated at runtime (not committed)
@@ -110,7 +109,7 @@ General-purpose helpers:
 - `ensure_local_conf_template()` — creates a commented `packages.local.conf` on install/update (never touches an existing one)
 - `detect_os()` — idempotent; sets `OS`, `PKG_MANAGER`, `FONT_DIR` (XDG-aware on Linux: `${XDG_DATA_HOME:-~/.local/share}/fonts`) and `IS_WSL`
 - `backup_file()` — timestamped backup before destructive operations; dereferences symlinks, so a stow/chezmoi dotfile is really backed up
-- `clone_or_pull()` — git clone with update, offline fallback, and non-destructive plugin replacement
+- `fetch_pinned()` — a third-party repository at the commit `plugins.lock` pins (`pin_of()`, `pin_clone()`, `pin_move()`, `pin_update()`), with offline fallback and non-destructive plugin replacement (see [Pinned versions](#pinned-versions))
 - `check_command()` — `command -v` wrapper
 - `resolve_link()` — portable symlink-chain resolution (no `readlink -f`, which is GNU-only)
 - `write_file_contents()` — replaces a file's contents by writing through symlinks and swapping in via rename, preserving mode/ownership. Used everywhere instead of `mv tmpfile rcfile`, which would replace a symlinked dotfile with a regular file and reset its permissions
@@ -207,11 +206,11 @@ The installation steps called by subcommands:
 - `install_packages()` — apt/brew install with smart skip of already-installed packages; on Linux a package whose command is already there some other way (`pkg_command()`, `tool_available()`) is not missing either. `sudo_usable()` decides about sudo; what stays uninstalled goes into `SYS_MISSING` for the installs in your home (see [Installing without root](#installing-without-root)) and `packages_summary()`
 - `create_vim_dirs()` — creates `~/.vim/{autoload,bundle,bundle_disabled,undodir,swapfiles}`
 - `install_pathogen()` — clones or falls back to bundled pathogen
-- `install_plugins()` — clones/updates each plugin from `VIM_PLUGINS` array; `plugin_follow_default_branch()` switches a plugin whose upstream renamed its default branch; `plugins_retire_unlisted()` moves plugins olecharms cloned (recorded in `~/.local/state/olecharms/managed-plugins`) that packages.conf no longer lists to `bundle_disabled` — never one put there by hand, and not when most of them would go at once
+- `install_plugins()` — installs each plugin of the `VIM_PLUGINS` array at its pinned version; `plugins_retire_unlisted()` moves plugins olecharms cloned (recorded in `~/.local/state/olecharms/managed-plugins`) that packages.conf no longer lists to `bundle_disabled` — never one put there by hand, and not when most of them would go at once
 - `install_vimrc()` — adds source line to `~/.vimrc` (idempotent, updates stale paths)
 - `install_fonts()` — clones powerline fonts or uses bundled copies, rebuilds font cache
 - `install_omz()` — installs Oh My Zsh, creates custom theme with random host color. An existing `~/.zshrc` is kept (`KEEP_ZSHRC=yes`; the installer would otherwise move it aside and replace a dotfiles symlink with its template) and `omz_add_to_zshrc()` prepends the oh-my-zsh lines to it
-- `install_zsh_extras()` — with `zsh_extras=on` (default), clones or fast-forwards zsh-autosuggestions and zsh-syntax-highlighting into `~/.local/share/olecharms/zsh-plugins/` (`zsh_extra_fetch()` never deletes a folder it did not create); fzf itself comes from the package lists
+- `install_zsh_extras()` — with `zsh_extras=on` (default), installs zsh-autosuggestions and zsh-syntax-highlighting at their pinned versions into `~/.local/share/olecharms/zsh-plugins/` (`zsh_extra_fetch()` never deletes a folder it did not create); fzf itself comes from the package lists
 - `run_post_commands()` — runs user-defined post-install commands
 
 ### 5b. Commands on PATH, tools, trash, coding agents, startup (lines 4106-4874)
@@ -435,7 +434,8 @@ Bundled vim configuration:
 
 - **`olevimrc.vim`** — the main vim config file, sourced from `~/.vimrc` and — copied into `vimfiles\olecharms\` — from Windows' `_vimrc`. Configures pathogen loading, editor settings, key mappings, and plugin options. Portable on purpose: sets UTF-8 first (Windows Vim starts in the legacy code page), keeps undo/swap files under `~/vimfiles` on Windows and `~/.vim` elsewhere, and spells `guifont` the way each GUI expects.
 - **`autoload/pathogen.vim`** — bundled fallback copy of pathogen, used when cloning fails (offline installs).
-- **`bundle/`** — bundled fallback copies of all 9 vim plugins. Used when `git clone` fails. Each is a full copy of the plugin repository.
+- **`bundle/`** — bundled fallback copies of all 7 vim plugins, at the versions of `plugins.lock` (`olecharms vim update` renews them together). Used when the download fails. Each is a full copy of the plugin repository.
+- **`plugins.txt`** — what each plugin is for and its keys in `olevimrc.vim`, printed by `olecharms vim [plugin]` (`cmd_vim()`, `vim_plugin_note()`). A plugin added to `packages.conf` needs an entry here (suite 11 checks it).
 - **`fonts/powerline/`** — bundled copy of the powerline fonts repository (30 families). `DejaVuSansMono` is installed by default.
 
 ## shell/
@@ -446,7 +446,7 @@ Shell commands that are auto-sourced into the user's shell session via a generat
 |---|---|
 | `mkcd` | Create a directory and cd into it |
 | `mksh` | Create a new shell script with strict-mode boilerplate, make it executable, open in editor |
-| `serveit` | Start a static file server using whichever runtime is available (python3 → python → npx → ruby → php) |
+| `serveit` | Start a static file server using whichever runtime is available (python3 → python → npx → ruby → php), on 127.0.0.1 only unless `--lan` |
 | `each` | Run a command for every line of stdin, replacing `{}` with each line |
 | `switchsshkey` / `ssk` | SSH keys and git identities (see [SSH identities](#ssh-identities-ssk)); calls `bin/ssk` |
 | `tempe` | cd into a new empty folder in the temp dir |
@@ -528,10 +528,17 @@ When multiple copies of the repo exist (e.g., a primary install at `/home/user/o
 ### Auto-fix on move
 The config stores `install_dir` (the directory olecharms was last run from). On every operational command (`install`, `update`, `check`, `status`, `config`), `main()` calls `fix_moved_install()` which compares the stored path against the current `SCRIPT_DIR`. If they differ, the installation folder was moved. For mutating commands (`install`/`update`/`config`), all stale paths are repaired automatically: the vimrc source line, RC file references, the binary symlink, and — via `restore_scheduled_features force` — the generated cleanup scripts and their crontab entries, which would otherwise point at the old location. For read-only commands (`check`/`status`), a warning is printed directing the user to run `install` or `update`.
 
+### Pinned versions
+Vim and zsh plugins run with the user's permissions in every session, so a stolen upstream account would mean code running on every machine. `plugins.lock` pins each repository (`URL commit date`) to a full commit hash, which git checks against what it downloads; `update` installs that and never follows a branch, and a repository without a pin is not installed. `doctor` warns when a plugin is at another version or its files changed.
+
+`olecharms vim update` (`pins_update()`) proposes newer versions: what the default branch pointed to `PIN_MIN_DAYS` (180) days ago (`pins_aged_commit()`). The age comes from GitHub's activity record (`/repos/X/activity`: the `before` of the first push after that day), not from the dates in the commits, which whoever writes them can set. It refuses a history that no longer contains the pinned commit and a main branch created more recently, shows the commits and a link to read them, asks, and writes the lock and the offline copies (`pins_bundle()`). Plugins of `packages.local.conf` are pinned in `~/.config/olecharms/plugins.lock`. Queries are anonymous, through `gh` when that quota is spent. The price is that a fix also takes 180 days, unless its commit is written in the lock by hand.
+
+Not covered: oh-my-zsh (its own installer and updater) and the tools of `HOME_TOOLS`.
+
 ### Bundled fallbacks
 All vim plugins, pathogen, and powerline fonts are bundled in `vimthings/`. If `git clone` fails (offline, firewalled), the bundled copy is used. This guarantees the environment works without network access.
 
-A directory populated this way gets a `.olecharms-bundled` stamp file. On later runs `clone_or_pull()` sees the stamp and tries to upgrade the copy to a real clone, leaving it untouched if still offline — rather than treating it as a foreign directory, shunting it into `bundle_disabled/`, and re-copying it on every single run. `install_pathogen()` deliberately passes no fallback (pathogen is one file, copied straight out of `vimthings/autoload/`) and reclaims the oversized staging directory older versions left behind.
+A directory populated this way gets a `.olecharms-bundled` stamp file. On later runs `fetch_pinned()` sees the stamp and tries to upgrade the copy to a real clone, leaving it untouched if still offline — rather than treating it as a foreign directory, shunting it into `bundle_disabled/`, and re-copying it on every single run. `install_pathogen()` deliberately passes no fallback (pathogen is one file, copied straight out of `vimthings/autoload/`) and reclaims the oversized staging directory older versions left behind.
 
 ### Exit status
 `error()` and `warn()` write to stderr, so a message from a function whose output is captured with `$(...)` still reaches the screen instead of the variable. `error()` increments `ERROR_COUNT` and `main()` exits non-zero when it is non-zero or when the subcommand itself returned non-zero (an `error()` inside a pipeline runs in a subshell and never reaches the counter), so `olecharms update && ...` and cron jobs see failures. `cmd_install()` hands over to a login zsh only when stdin and stdout are both terminals and the run was clean; otherwise it returns normally so the exit status survives. `doctor` exits 1 when any check fails.
@@ -558,7 +565,7 @@ Every destructive path has two independent guards:
 | Downloads cleanup | `cleanup_real_dir()`: refuses `/`, home and anything holding it, the checkout and anything inside it, hidden folders of home, system folders, whole drives/volumes, `C:\Users\<name>` itself; selection needs both mtime and ctime older than N days (extracted or copied files keep an old mtime), skips git checkouts (and olecharms) and never follows symlinks | `cleanup_verify_list()` re-checks every path right before removal (regular file, not a symlink, strictly inside the folder, not in `.git` or a checkout); mass-removal brake: a scheduled run over 300 files, 10 GB or half the folder is held (`cleanup.held`, announced in new shells and by `doctor`) until confirmed by typing the count |
 | Empty folders after a cleanup | only folders this run emptied (`rmdir`, which cannot remove anything else) | long-empty ones only when old by mtime and ctime, never under `.git` or a checkout |
 | Paranoid mode | `purge_dir()` resolves the folder and refuses home, its parents and `/` (a symlinked undodir) | only vim's own names, one level deep: undo files (`*%*`), swap files (`*.s[a-w][a-z]`) — and swap files only while no vim runs |
-| Plugins (`rm -rf`, `rsync --delete`, `reset --hard`) | `plugin_name_valid()`: a plain folder name | `clone_or_pull()` / `mirror_dir()` refuse any destination that is not a plugin folder directly under `bundle/`; `reset --hard` only over a clean work tree; Windows copies are pruned only when stamped |
+| Plugins (`rm -rf`, `rsync --delete`, `checkout`) | `plugin_name_valid()`: a plain folder name | `fetch_pinned()` / `mirror_dir()` refuse any destination that is not a plugin folder directly under `bundle/`; a checkout with local changes is never moved to another version; Windows copies are pruned only when stamped |
 | Self-update conflicts (`checkout_pull()`) | does nothing while a merge or rebase is in progress | resets a conflicted file only when git's autostash grew and holds that very file |
 | Crontab | entries matched by marker | `crontab -r` only when every remaining line is olecharms' own |
 | Quarantine expiry | only batches older than the configured days | `cleanup_quarantine_is_batch()`: a real dir named `YYYYMMDD-HHMMSS`, directly in a folder named `quarantine` or `.olecharms-quarantine`, holding `.origin` |

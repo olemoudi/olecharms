@@ -151,6 +151,9 @@ for p in zsh-autosuggestions zsh-syntax-highlighting; do
             *) echo 'ZSH_HIGHLIGHT_VERSION=fake; zsh_hl_after_zas=${zas_loaded:+yes}' ;;
         esac > "$p.zsh" && git add . && git commit -qm v1 )
 done
+for p in zsh-autosuggestions zsh-syntax-highlighting; do
+    echo "file://$SB/src/$p $(git -C "$SB/src/$p" rev-parse HEAD) -" >> "$H/.config/olecharms/plugins.lock"
+done
 out=$(lib "ZSH_EXTRA_PLUGINS=(\"zsh-autosuggestions|file://$SB/src/zsh-autosuggestions\" \"zsh-syntax-highlighting|file://$SB/src/zsh-syntax-highlighting\"); install_zsh_extras")
 chk "plugins cloned"                       test -f "$H/.local/share/olecharms/zsh-plugins/zsh-syntax-highlighting/zsh-syntax-highlighting.zsh"
 cat > "$SB/bin/fzf" <<'EOF'

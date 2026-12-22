@@ -19,10 +19,8 @@ _olecharms_clip() {
     sh "$_olecharms_t" "$@"
 }
 
-copy() {
-    local _olecharms_f
-    case "${1:-}" in -h|--help)
-        cat <<'EOF'
+_olecharms_copy_help() {
+    cat <<'EOF'
 Usage: <command> | copy     or     copy FILE...     (paste prints the clipboard)
 
 Examples:
@@ -32,8 +30,11 @@ Examples:
   paste | grep error             or to another command
   paste | jsonformat | copy      change it in place
 EOF
-        return ;;
-    esac
+}
+
+copy() {
+    local _olecharms_f
+    case "${1:-}" in -h|--help) _olecharms_copy_help; return ;; esac
     if [ "$#" -gt 0 ]; then
         for _olecharms_f in "$@"; do
             [ -f "$_olecharms_f" ] && [ -r "$_olecharms_f" ] || {
@@ -43,7 +44,7 @@ EOF
         done
         cat -- "$@" | _olecharms_clip copy
     elif [ -t 0 ]; then
-        echo "usage: <command> | copy    or    copy FILE..." >&2
+        _olecharms_copy_help >&2
         return 2
     else
         _olecharms_clip copy

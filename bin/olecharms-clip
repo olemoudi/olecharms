@@ -129,12 +129,8 @@ do_paste() {
     esac
 }
 
-case "${1:-}" in
-    copy)    do_copy ;;
-    paste)   do_paste ;;
-    backend) backend ;;
-    -h|--help)
-        cat <<'EOF'
+help() {
+    cat <<'EOF'
 Usage: olecharms-clip copy|paste|backend
 
 The system clipboard, for scripts and agents (in your shell: copy, paste).
@@ -145,6 +141,13 @@ Examples:
   olecharms-clip paste > notes.txt     save the clipboard
   olecharms-clip backend               the mechanism this machine uses
 EOF
-        ;;
+}
+
+case "${1:-}" in
+    copy)    do_copy ;;
+    paste)   do_paste ;;
+    backend) backend ;;
+    -h|--help) help ;;
+    "")      help >&2; exit 2 ;;
     *)       echo "usage: olecharms-clip copy|paste|backend (-h: examples)" >&2; exit 2 ;;
 esac

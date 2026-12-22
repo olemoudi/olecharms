@@ -8,9 +8,10 @@
 #   timer 25m tea            with a message
 #   timer 1h30m stand up
 #   timer 10m; make deploy   something afterwards
-case "${1:-}" in -h|--help) sed -n '2,/^[^#]/s/^# \{0,1\}//p' "$0"; exit 0 ;; esac
+help() { sed -n '2,/^[^#]/s/^# \{0,1\}//p' "$0"; }
+case "${1:-}" in -h|--help) help; exit 0 ;; esac
+[ $# -gt 0 ] || { help >&2; exit 2; }
 usage() { echo "Usage: timer DURATION [message]   e.g. timer 25m tea, timer 1h30m, timer 90" >&2; exit 2; }
-[ $# -ge 1 ] || usage
 spec=$1; shift
 msg=${*:-Time is up}
 secs=0 rest=$spec

@@ -8,7 +8,9 @@
 #   murder 'npm run dev'     by text of the command line (asks if several match)
 #   murder -y chrome         all that match, without asking
 #   running node             look first at what would match
-case "${1:-}" in -h|--help) sed -n '2,/^[^#]/s/^# \{0,1\}//p' "$0"; exit 0 ;; esac
+help() { sed -n '2,/^[^#]/s/^# \{0,1\}//p' "$0"; }
+case "${1:-}" in -h|--help) help; exit 0 ;; esac
+[ $# -gt 0 ] || { help >&2; exit 2; }
 yes=""
 [ "${1:-}" = -y ] && { yes=1; shift; }
 [ $# -gt 0 ] || { echo "Usage: murder PID... | murder [-y] text" >&2; exit 2; }

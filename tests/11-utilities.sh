@@ -140,6 +140,15 @@ for c in "$B"/*; do
   out=$(cd "$SB" && "$c" -h 2>&1 </dev/null); rc=$?
   chk "${c##*/} -h: examples, exit 0"       bash -c '[ "$1" = 0 ] && [ "$(grep -A1 "^Examples:" <<< "$2" | grep -c "^  [^ ]")" = 1 ] && ! grep -q "^set -\|^case " <<< "$2"' _ "$rc" "$out"
 done
+for c in canreach ctlogs jsonformat line lingo murder olecharms-clip timer trash tryna url; do
+  out=$(cd "$SB" && script -qec "timeout 5 $B/$c" /dev/null 2>&1 </dev/null); rc=$?
+  chk "$c alone at a terminal: the help with examples" bash -c '[ "$1" != 0 ] && [ "$1" != 124 ] && grep -q "^Examples:" <<< "$2"' _ "$rc" "$(tr -d '\r' <<< "$out")"
+done
+for c in copy each mkcd mksh; do
+  out=$(cd "$SB" && script -qec "timeout 5 zsh -c '. $R/shell/clipboard.sh; . $R/shell/each.sh; . $R/shell/mkcd.sh; . $R/shell/mksh.sh; $c'" /dev/null 2>&1 </dev/null | tr -d '\r')
+  chk "$c alone at a terminal: the help with examples" grep -q "^Examples:" <<< "$out"
+done
+chk "jsonformat still reads a pipe"         test "$(echo '{"a":1}' | "$B/jsonformat" | tr -d ' \n')" = '{"a":1}'
 for sh in zsh bash; do for c in copy each mkcd mksh serveit tempe wt; do
   out=$(cd "$SB" && "$sh" -c "for f in '$R'/shell/*.sh; do . \"\$f\"; done; $c -h" 2>&1 </dev/null); rc=$?
   chk "$sh: $c -h: examples, exit 0"        bash -c '[ "$1" = 0 ] && grep -q "^Examples:" <<< "$2"' _ "$rc" "$out"
@@ -541,6 +550,7 @@ class H(BaseHTTPRequestHandler):
             "/latin": (200, "text/html", "<meta charset=iso-8859-1><p>Español".encode("latin-1")),
             "/txt": (200, "text/plain", b"plain <words> here"),
             "/mix": (200, "text/plain", b"casa covid2 mp3player"),
+            "/ua": (200, "text/plain", self.headers.get("User-Agent", "").encode()),
             "/js": (200, "text/html", b"<div id=root></div><script>render()</script>"),
             "/png": (200, "image/png", b"\x89PNG")}.get(self.path, (404, "text/html", b"<p>missing page"))
         self.send_response(code); self.send_header("Content-Type", ctype)
@@ -558,6 +568,8 @@ chk "only readable words of 4 or more, once, in order" test "$(li "$u/" | tr '\n
 chk "-m: another length"                    bash -c 'grep -qx pan <<< "$1" && grep -qx uno <<< "$1"' _ "$(li -m 3 "$u/")"
 chk "-c: counted, the most frequent first"  test "$(li -c "$u/" | head -n 1)" = "2	camión"
 chk "the page's own charset"                test "$(li "$u/latin")" = español
+chk "lingo and canreach say they are Chrome" bash -c 'grep -qx chrome <<< "$1" && ! grep -q lingo <<< "$1" && grep -q "^UA=\"Mozilla/5.0 (Windows NT 10.0; Win64; x64) .* Chrome/[0-9]*\.0\.0\.0 Safari/537.36\"$" "$2"' _ "$(li "$u/ua")" "$B/canreach"
+chk "...the same one"                       test "$(python3 -Ic 'import re,sys; s=open(sys.argv[1]).read(); print("".join(re.findall(r"\"([^\"]*)\"", re.search(r"^UA = \((.*?\")\)$", s, re.S|re.M)[1])))' "$B/lingo")" = "$(sed -n 's/^UA="\(.*\)"$/\1/p' "$B/canreach")"
 chk "plain text as it is"                   test "$(li "$u/txt" | tr '\n' ' ')" = "plain words here "
 out=$(li "$u/js" 2>&1); rc=$?
 chk "a page made by JavaScript: said, exit 1" bash -c '[ "$1" = 1 ] && grep -q JavaScript <<< "$2"' _ "$rc" "$out"

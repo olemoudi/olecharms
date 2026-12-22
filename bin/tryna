@@ -7,7 +7,9 @@
 #   tryna -n 5 -d 10 curl -fsS https://example.com/health     5 tries, 10 s apart
 #   tryna -d 2 ssh server true && ssh server                  wait for it to start
 #   tryna sh -c 'make && make test'     more than one command
-case "${1:-}" in -h|--help) sed -n '2,/^[^#]/s/^# \{0,1\}//p' "$0"; exit 0 ;; esac
+help() { sed -n '2,/^[^#]/s/^# \{0,1\}//p' "$0"; }
+case "${1:-}" in -h|--help) help; exit 0 ;; esac
+[ $# -gt 0 ] || { help >&2; exit 2; }
 max=0 delay=1
 while [ $# -gt 0 ]; do
     case "$1" in

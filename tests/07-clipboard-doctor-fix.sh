@@ -53,7 +53,7 @@ for sh in bash zsh; do
 done
 out=$(script -qc "bash -c '_olecharms_bin=$SB/repo/olecharms.sh; . $SB/repo/shell/clipboard.sh; OLECHARMS_CLIP_FILE=$CF; export OLECHARMS_CLIP_FILE; printf PEGADO > $CF; paste; echo; copy; echo rc=\$?'" /dev/null 2>&1 | tr -d '\r')
 chk "paste at a terminal prints the clipboard" grep -qx 'PEGADO' <<< "$out"
-chk "copy at a terminal without input: usage" bash -c 'grep -q "usage" <<< "$1" && grep -qx "rc=2" <<< "$1"' _ "$out"
+chk "copy at a terminal without input: usage" bash -c 'grep -q "^Usage: .*copy" <<< "$1" && grep -qx "rc=2" <<< "$1"' _ "$out"
 
 echo "== 3. terminal Vim"
 printf 'uno\ndos ñ\ntres\n' > "$SB/v.txt"

@@ -40,7 +40,8 @@ for _v in http https all no; do
 done
 unset _v _u
 
-UA="Mozilla/5.0 (compatible; canreach/1)"
+# Chrome's, as it sends it (the same in lingo): some sites answer others differently
+UA="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36"
 SCAN_CMD="nmap -Pn -sT --top-ports 1000"
 
 usage() {

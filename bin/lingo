@@ -37,7 +37,9 @@ from concurrent.futures import ThreadPoolExecutor
 from html.parser import HTMLParser
 from itertools import chain
 
-UA = "Mozilla/5.0 (compatible; lingo/1)"
+# Chrome's, as it sends it (the same in canreach): some sites answer others differently
+UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, l"
+      "ike Gecko) Chrome/159.0.0.0 Safari/537.36")
 EXAMPLES = """\
 Examples:
   lingo example.com/post              the words of a page, 4 or more letters
@@ -377,6 +379,9 @@ def main():
     p.add_argument("-a", "--append", nargs="?", const="1-9999", metavar="RANGE",
                    help="after each word, the word with each number at its end (default 4, up to 9999): "
                         "some 10,000 lines a word")
+    if len(sys.argv) == 1:
+        p.print_help(sys.stderr)
+        sys.exit(2)
     args = p.parse_args()
     for name in ("numbers", "append"):      # lingo -n URL, lingo -a URL
         value = getattr(args, name)

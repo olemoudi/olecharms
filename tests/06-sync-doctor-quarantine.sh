@@ -33,12 +33,21 @@ printf "alias gsb='git status -sb'\n" > "$SB/machineB/global-aliases.sh"
 git -C "$SB/machineB" add global-aliases.sh && gc -C "$SB/machineB" commit -qm "Add global alias gsb" && git -C "$SB/machineB" push -q 2>/dev/null
 out=$($OC sync 2>&1)
 chk "pulled the new commit"                  grep -q 'Add global alias gsb' <<< "$out"
+chk "what is new, last, from which version to which" bash -c 'grep -A1 "What.s new.*r1 (.*→.*r2 (" <<< "$1" | grep -qx "  - Add global alias gsb"' _ "$out"
 chk "global alias file arrived"              grep -q 'alias gsb=' "$R/global-aliases.sh"
 chk "local steps ran (loader written)"       test -f "$R/scripts/olecharms-shell.sh"
 chk "loader loads it in zsh"                 test "$(zsh -c "source '$R/scripts/olecharms-shell.sh'; alias gsb")" = "gsb='git status -sb'"
 chk "last pull recorded"                     grep -qE '^[0-9]+ [0-9a-f]+$' "$ST/last-pull"
 out=$($OC sync 2>&1)
 chk "second sync: already up to date"        grep -q 'Already up to date' <<< "$out"
+chk "...and the version, no news"            bash -c 'grep -q "Version r2 (" <<< "$1" && ! grep -q "What.s new" <<< "$1"' _ "$out"
+chk "version: number, hash and date"         grep -qE "^olecharms r2 \\($(git -C "$R" rev-parse --short HEAD), [0-9-]{10}\\)$" <<< "$($OC version 2>&1)"
+chk "version: the same on both machines"     test "$(bash "$SB/machineB/olecharms.sh" version | head -n 1)" = "$($OC version | head -n 1)"
+for i in 1 2 3 4 5 6 7 8 9 10; do gc -C "$SB/machineB" commit -q --allow-empty -m "Change $i"; done
+chk "version: commits not pushed are said"   grep -q '10 commit(s) only on this machine' <<< "$(bash "$SB/machineB/olecharms.sh" version)"
+git -C "$SB/machineB" push -q 2>/dev/null
+out=$($OC sync 2>&1)
+chk "many changes: the latest 8, and how many more" bash -c '[ "$(grep -c "^  - Change" <<< "$1")" = 8 ] && grep -q "and 2 more" <<< "$1"' _ "$out"
 
 echo "== C. doctor: checkout state"
 dout=$($OC doctor 2>&1)

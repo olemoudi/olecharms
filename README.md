@@ -34,8 +34,10 @@ Then open a new terminal (or run `exec zsh`).
 
 ```sh
 olecharms update        # pull the latest changes and re-apply everything
-olecharms sync          # quicker: pull and refresh, no packages or plugins
+olecharms sync          # quicker: pull and refresh, no packages or plugins; says what is new
+olecharms version       # r<number>: the higher, the newer; to compare machines
 olecharms doctor --fix  # find what is broken and repair it (asks first)
+olecharms proxy set http://host:8080  # HTTP(S)_PROXY and http(s)_proxy in every shell (off: remove)
 olecharms config        # downloads cleanup, paranoid mode, shared settings, zsh extras
 olecharms help          # every command
 ```
@@ -53,10 +55,22 @@ ctlogs 'jira.*bbva\.es' # hostnames in Certificate Transparency logs (asks for a
 ctlogs -c 'jira'        # the same, from what earlier searches cached: no credits
 unquarantine            # macOS: let the programs you downloaded into ~/bin run (or: unquarantine FILE)
 thog ~/work/project     # secrets in a folder (trufflehog, offline, noise filtered); also in results.jsonl
+lingo example.com/post  # the words of 4+ characters a person reads on a page (-m N; -c counts them)
+lingo -n                # the numbers from 1 to 9999, one a line (-n 2: to 99; -n 3: to 999; -n 1-500; -n 0001-9999 with zeros)
+lingo -n example.com/post  # both in one list: the page's words, then the numbers
+lingo -f urls.txt       # the words of many pages in one list: a file with one URL a line (-: stdin)
+lingo -f words.txt -a 2 # a file without URLs: its own words, cut at spaces, commas, slashes, #...
+                        # with URLs among the text, it asks what to do with each (-u a|b|c|d: no questions)
+lingo -a 2 example.com/post  # each word, and with 1 to 99 at its end: casa, casa1... (-a: to 9999)
 canreach hosts.txt      # the hostnames this connection reaches (web ports, redirects); --all: every one
 canreach 'a.example.com,*.example.com'  # a list, wildcards too (names from certificates, ctlogs)
 ctlogs example.com | canreach            # every name CT logs know under example.com, checked
 ```
+
+Everything that uses the network honours `HTTP_PROXY`, `HTTPS_PROXY` and
+`NO_PROXY`, in upper or lower case. `olecharms proxy set` keeps them ready in
+every shell: one value for the four variables, or `olecharms proxy set
+HTTPS_PROXY http://host:port` for one.
 
 On macOS, `olecharms macvim` installs MacVim in `~/Applications` (no admin
 needed) with the same config and plugins as vim, and links `mvim`.

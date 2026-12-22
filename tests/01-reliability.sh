@@ -137,5 +137,29 @@ for sh in zsh bash; do
   chk "$sh: loader defines olecharms + mkcd" $sh -c "source '$SB/repo/scripts/olecharms-shell.sh'; type olecharms >/dev/null && type mkcd >/dev/null"
 done
 
+echo "== 13. settings of yours that used to break it"
+lib 'config_ensure >/dev/null; config_set daily_doctor on; restore_scheduled_features' >/dev/null
+LO=$SB/repo/scripts/olecharms-shell.sh HK=$SB/repo/scripts/olecharms-hook.sh
+chk "zsh: a chpwd that prints; the loader"  zsh -fc "chpwd() { ls; }; source '$LO'; type mkcd >/dev/null && type tempe >/dev/null"
+chk "zsh: no function_argzero; the loader"  zsh -fc "setopt no_function_argzero; source '$LO'; type mkcd >/dev/null"
+ST=$SB/repo/scripts/.last-run/doctor-daily
+printf '#!/bin/sh\necho ran >> "%s"\n' "$SB/doctor.ran" > "$SB/repo/scripts/doctor-daily.sh"; chmod +x "$SB/repo/scripts/doctor-daily.sh"
+mkdir -p "${ST%/*}"; echo 1 > "$ST"
+out=$(for i in 1 2 3; do zsh -fc "chpwd() { ls; }; setopt noclobber; source '$HK'" 2>&1; done; sleep 1)
+chk "the hook with noclobber and chpwd: the job runs once" test "$(grep -c ran "$SB/doctor.ran")" = 1
+chk "...and prints no error"                bash -c '! grep -q "file exists" <<< "$1"' _ "$out"
+echo 99999999999 > "$ST"; zsh -fc "source '$HK'" >/dev/null 2>&1; sleep 1
+chk "a stamp from the future does not stop the job" test "$(grep -c ran "$SB/doctor.ran")" = 2
+chk "OS set in your environment"            test "$(OS=Windows_NT bash -c "source '$SB/repo/lib.sh'; detect_os; echo \$OS" 2>&1)" = "$(bash -c "source '$SB/repo/lib.sh'; detect_os; echo \$OS")"
+chk "CDPATH, started by a relative path"    bash -c 'cd "$1" && CDPATH=. bash repo/olecharms.sh help 2>&1 | grep -q "Usage"' _ "$SB"
+chk "...the folder is one line"             test "$(cd "$SB" && CDPATH=. bash -c "$(sed -n '/^unset CDPATH/,/^SCRIPT_DIR=/p' "$SB/repo/olecharms.sh" | sed 's#^_src=.*#_src=repo/olecharms.sh#'); echo \"\$SCRIPT_DIR\"")" = "$SB/repo"
+CF=$H/.config/olecharms/config
+printf 'CONFIG_VERSION=5\nzsh_extras=off' > "$CF"
+chk "config without a final newline: its last setting read" test "$(lib 'config_read; config_get zsh_extras on')" = off
+lib 'config_read; config_set new_key 1' >/dev/null
+chk "...and not joined to the next"         bash -c 'grep -qx "zsh_extras=off" "$1" && grep -qx "new_key=1" "$1"' _ "$CF"
+printf 'a\nb' > "$SB/nonl"; lib "end_with_newline '$SB/nonl'; end_with_newline '$SB/nonl'" >/dev/null
+chk "a missing final newline is added once" test "$(wc -l < "$SB/nonl")" -eq 2
+
 echo; echo "RESULT: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

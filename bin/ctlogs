@@ -20,6 +20,14 @@
 # wins when set (for instance with `olecharms secret set CTLOGS_API_KEY`).
 set -u
 
+# HTTP_PROXY, HTTPS_PROXY, ALL_PROXY and NO_PROXY count too: curl, git, wget
+# and apt read some of them only in lower case (which wins when both are set)
+for _v in http https all no; do
+    _u=$(printf '%s_proxy' "$_v" | tr 'a-z' 'A-Z'); _v=${_v}_proxy
+    [ -n "${!_v+x}" ] || [ -z "${!_u:-}" ] || export "$_v=${!_u}"
+done
+unset _v _u
+
 API=${CTLOGS_API:-https://api.ctlogs.dev}
 DASHBOARD=https://account.ctlogs.dev/dashboard
 KEY_FILE=${XDG_CONFIG_HOME:-$HOME/.config}/ctlogs/api-key
@@ -461,7 +469,10 @@ while :; do
     fi
     n=$((n + 1))
     cat "$TMP/page" >> "$TMP/rows"
-    filter_rows < "$TMP/page" | tee -a "$TMP/out"
+    filter_rows < "$TMP/page" > "$TMP/new"
+    cat "$TMP/new" >> "$TMP/out"
+    # Nobody reads any more (ctlogs ... | head): no more credits either
+    cat "$TMP/new" 2>/dev/null || { more=1; break; }
     prev=$cursor
     cursor=$(jq -r 'if .has_next then .next_cursor // "" else "" end' "$TMP/body")
     [ -n "$cursor" ] || break

@@ -1,12 +1,14 @@
 #!/bin/bash
 # The commands in bin/ and their links in ~/.local/bin, trash, running and
-# murder, tryna, timer, jsonformat, url, line, scratch, ctlogs, canreach, thog; tempe and wt; zoxide,
+# murder, tryna, timer, jsonformat, url, line, scratch, ctlogs, canreach, thog, lingo; tempe and wt; zoxide,
 # fzf's file lists and mise in the loader; installing mise and tldr's pages.
 . "$(dirname "$0")/lib/sandbox.sh" || exit 1
 H=$SB/home R=$SB/repo B=$SB/repo/bin L=$SB/home/.local/bin
 export HOME=$H XDG_CONFIG_HOME=$H/.config PATH="$SB/bin:$PATH" CRON_FILE=$SB/crontab.txt
 export OLECHARMS_WIN_VIM_HOME=$SB/winhome GIT_CONFIG_NOSYSTEM=1
 unset XDG_CURRENT_DESKTOP
+# The local servers are asked directly, whatever proxy this machine uses
+unset http_proxy https_proxy all_proxy no_proxy HTTP_PROXY HTTPS_PROXY ALL_PROXY NO_PROXY
 bash -c "source '$R/lib.sh'; config_ensure >/dev/null; config_set windows_integration off; config_set daily_doctor off" >/dev/null 2>&1
 grep -q '^windows_integration=off' "$H/.config/olecharms/config" || { echo "ABORT: could not disable Windows integration"; exit 1; }
 pass=0 fail=0
@@ -116,6 +118,23 @@ out=$(EDITOR=true VISUAL= "$L/scratch" md 2>&1)
 chk "scratch: an untouched file is not kept" test -z "$out"
 out=$(EDITOR="sh -c 'echo note > \"\$1\"' _" VISUAL= "$L/scratch" md 2>&1)
 chk "scratch: a written one is"             bash -c 'f=${1#Kept in }; [ -f "$f" ] && [ "${f##*.}" = md ]' _ "$out"
+
+for sh in zsh bash; do
+  out=$(printf 'a\nx&y\nb c\\d' | "$sh" -c ". '$R/shell/each.sh'; each 'printf \"<%s>\" {} {}'" 2>&1)
+  chk "$sh: each: &, spaces, a last line without newline" test "$out" = '<a><a><x&y><x&y><b c\d><b c\d>'
+done
+( cd "$SB" && EDITOR="touch -c" zsh -c ". '$R/shell/mksh.sh'; mksh new-script.sh" ) >/dev/null 2>&1; rc=$?
+chk "mksh: an editor with arguments"        test "$rc" = 0 -a -x "$SB/new-script.sh"
+out=$("$L/url" http://h:99999/ 2>&1)
+chk "url: a bad port is said, no traceback" bash -c 'grep -q "^url: " <<< "$1" && ! grep -q Traceback <<< "$1"' _ "$out"
+mkdir -p "$SB/clipfake" "$SB/cliptmp"
+printf '#!/bin/sh\ncat > "%s"\n' "$SB/clip.out" > "$SB/clipfake/clip.exe"; chmod +x "$SB/clipfake/clip.exe"
+printf 'ca\361a y m\341s' | PATH="$SB/clipfake:/usr/bin:/bin" OLECHARMS_CLIP_BACKEND=wsl TMPDIR=$SB/cliptmp "$B/olecharms-clip" copy
+chk "copy on WSL: Latin-1 text whole"       test "$(iconv -f UTF-16LE -t UTF-8 "$SB/clip.out")" = "caña y más"
+chk "...and no temporary file left"         test -z "$(ls "$SB/cliptmp")"
+TMPDIR=$SB/cliptmp OLECHARMS_CLIP_FILE=$SB/clip.file "$B/olecharms-clip" copy < <(sleep 5) & cp=$!
+sleep 0.5; kill -TERM "$cp" 2>/dev/null; pkill -TERM -P "$cp"; wait "$cp" 2>/dev/null
+chk "copy stopped half way: no temporary file left" test -z "$(ls "$SB/cliptmp")"
 
 echo "== 5. tempe and wt"
 out=$(bash -c "source '$R/shell/tempe.sh'; tempe proj >/dev/null; pwd")
@@ -491,6 +510,222 @@ chk "a scan that did not finish says so"    bash -c 'grep -q "did not finish" <<
 chk "shown and saved while it scans; Ctrl-C keeps them" bash -c 'grep -q "long.txt:3" "$1" && grep -q "(interrupted)" "$1" && [ "$(wc -l < "$2")" = 1 ] && ! pgrep -f "$3/fake/trufflehog" >/dev/null' _ "$D/slow" "$D/run/results.jsonl" "$D"
 out=$(cd "$D/run" && PATH=/usr/bin:/bin "$B/thog" ../a 2>&1)
 chk "no trufflehog: how to install it"      grep -q "olecharms update" <<< "$out"
+
+echo "== lingo (a local server)"
+cat > "$SB/lingo-srv.py" <<'EOF'
+import os, sys
+from http.server import BaseHTTPRequestHandler, HTTPServer
+PAGE = """<!doctype html><html><head><title>Titular &amp; portada</title><meta name=description content=metadato>
+<style>.estilo{}</style><script>var guion = "<p>textoscript</p>";</script></head><body>
+<!-- comentario --><nav><a href=/enlace>Inicio</a><a href=/x>Contacto</a></nav>
+<p class=atributo>El <b>C</b>amión come PAN, camión 2026 covid19 don&rsquo;t super&shy;mercado
+<p hidden>oculto<p>visible <span style="color:red; display: none">invisible</span>
+<ul><li hidden>escondido<li>mostrado</ul><noscript>sinscript</noscript>
+<svg><title>icono</title><path d="M0"/><text>grafico</text></svg>
+<input type=hidden value=secreto><input placeholder=Buscar><input type=submit value=Enviar><img alt=alternativo>
+<div>uno<br>dos</div></body></html>"""
+class H(BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def do_GET(self):
+        code, ctype, body = {
+            "/": (200, "text/html; charset=utf-8", PAGE.encode()),
+            "/latin": (200, "text/html", "<meta charset=iso-8859-1><p>Español".encode("latin-1")),
+            "/txt": (200, "text/plain", b"plain <words> here"),
+            "/mix": (200, "text/plain", b"casa covid2 mp3player"),
+            "/js": (200, "text/html", b"<div id=root></div><script>render()</script>"),
+            "/png": (200, "image/png", b"\x89PNG")}.get(self.path, (404, "text/html", b"<p>missing page"))
+        self.send_response(code); self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
+s = HTTPServer(("127.0.0.1", 0), H)
+open(sys.argv[1] + ".tmp", "w").write(str(s.server_address[1])); os.rename(sys.argv[1] + ".tmp", sys.argv[1])
+s.serve_forever()
+EOF
+python3 -I "$SB/lingo-srv.py" "$SB/lingo.port" & srv_pid=$!
+for _ in 1 2 3 4 5 6 7 8 9 10; do [ -s "$SB/lingo.port" ] && break; sleep 0.2; done
+u=http://127.0.0.1:$(cat "$SB/lingo.port")
+li() { env -u http_proxy -u HTTP_PROXY -u all_proxy -u ALL_PROXY "$L/lingo" "$@"; }
+chk "lingo linked"                          test "$(readlink "$L/lingo")" = "$B/lingo"
+chk "only readable words of 4 or more, once, in order" test "$(li "$u/" | tr '\n' ' ')" = "titular portada inicio contacto camión come covid19 covid don't supermercado visible mostrado grafico buscar enviar "
+chk "-m: another length"                    bash -c 'grep -qx pan <<< "$1" && grep -qx uno <<< "$1"' _ "$(li -m 3 "$u/")"
+chk "-c: counted, the most frequent first"  test "$(li -c "$u/" | head -n 1)" = "2	camión"
+chk "the page's own charset"                test "$(li "$u/latin")" = español
+chk "plain text as it is"                   test "$(li "$u/txt" | tr '\n' ' ')" = "plain words here "
+out=$(li "$u/js" 2>&1); rc=$?
+chk "a page made by JavaScript: said, exit 1" bash -c '[ "$1" = 1 ] && grep -q JavaScript <<< "$2"' _ "$rc" "$out"
+out=$(li "$u/nope" 2>&1); rc=$?
+chk "404: an error, not the error page's words" bash -c '[ "$1" = 2 ] && grep -q "answered 404" <<< "$2" && ! grep -q missing <<< "$2"' _ "$rc" "$out"
+li "$u/png" >/dev/null 2>&1; rc=$?
+chk "an image is refused"                   test "$rc" = 2
+printf '<p>antes<![if !IE]>medio<![endif]--><![foo]>fuera<![]]>final' > "$SB/odd.html"
+chk "odd <![ markup does not stop it"       python3 -I -c '
+import importlib.machinery, importlib.util, sys
+sys.dont_write_bytecode = True
+l = importlib.machinery.SourceFileLoader("lingo", sys.argv[1]); m = importlib.util.module_from_spec(importlib.util.spec_from_loader("lingo", l)); l.exec_module(m)
+p = m.Readable(); p.feed(open(sys.argv[2]).read()); p.close()
+sys.exit("".join(p.out).split() != ["antesmediofuerafinal"] and "".join(p.out))' "$B/lingo" "$SB/odd.html"
+li "file:///etc/passwd" >/dev/null 2>&1; rc=$?
+chk "file:// is refused"                    test "$rc" = 2
+chk "-n: 1 to 9999"                         cmp -s <(li -n) <(seq 1 9999)
+chk "-n FROM-TO: another range"             test "$(li -n 8-11 | tr '\n' ' ')" = "8 9 10 11 "
+chk "-n 0008-0010: padded with zeros"       test "$(li -n 0008-0010 | tr '\n' ' ')" = "0008 0009 0010 "
+chk "-n | head: no error"                   test "$(li -n 1-999999 2>&1 | head -n 1)" = 1
+chk "-n FROM-TO URL: words, then numbers"   test "$(li -n 1-3 "$u/txt" | tr '\n' ' ')" = "plain words here 1 2 3 "
+chk "URL -n: the same, 1 to 9999"           cmp -s <(li "$u/txt" -n) <(printf '%s\n' plain words here; seq 1 9999)
+chk "-n URL: the URL is not taken for a range" cmp -s <(li -n "$u/txt") <(li "$u/txt" -n)
+chk "-n with -m: only for the words"        test "$(li -m 5 -n 1-2 "$u/txt" | tr '\n' ' ')" = "plain words 1 2 "
+chk "words with digits give their letters too" test "$(li "$u/mix" | tr '\n' ' ')" = "casa covid2 covid mp3player player "
+chk "-a: each word, then with each number, none twice" test "$(li -a 1-2 "$u/mix" | tr '\n' ' ')" = "casa casa1 casa2 covid2 covid covid1 mp3player player player1 player2 "
+chk "-a with -n: the numbers alone at the end" test "$(li -m 6 -a 08-09 -n 1-2 "$u/mix" | tr '\n' ' ')" = "covid2 mp3player player player08 player09 1 2 "
+chk "-a URL: 1 to 9999"                     test "$(li -a "$u/txt" | wc -l)" -eq 30000
+chk "-n 1, -n 2, -n 3: how many digits"     cmp -s <(li -n 1; li -n 2; li -n 3) <(seq 1 9; seq 1 99; seq 1 999)
+chk "-a 1: one digit at the end of each word" test "$(li -a 1 "$u/txt" | sed -n '1p;2p;10p;11p' | tr '\n' ' ')" = "plain plain1 plain9 words "
+printf '\xef\xbb\xbf%s/txt\r\n\n# %s/latin\n%s/mix\n%s/txt\n' "$u" "$u" "$u" "$u" > "$SB/urls.txt"
+chk "-f: the pages of a file, one list, in its order" test "$(li -f "$SB/urls.txt" | tr '\n' ' ')" = "plain words here casa covid2 covid mp3player player "
+chk "-f: a page listed twice counts once"   bash -c '! cut -f1 <<< "$1" | grep -qv "^1$"' _ "$(li -c -f "$SB/urls.txt")"
+chk "-f - with -a and -n"                   test "$(echo "$u/txt" | li -f - -a 1-2 -n 1-2 | tr '\n' ' ')" = "plain plain1 plain2 words words1 words2 here here1 here2 1 2 "
+out=$(printf '%s\n' "$u/nope" "$u/js" "$u/txt" | li -f - 2>"$SB/li.err"); rc=$?
+chk "-f: a page that fails is said and skipped, exit 3" bash -c '[ "$1" = 3 ] && [ "$(wc -l <<< "$2")" = 3 ] && grep -q "404.*/nope" "$3" && grep -q "/js: no words" "$3"' _ "$rc" "$out" "$SB/li.err"
+printf '%s\n' "$u/nope" "$u/png" | li -f - >/dev/null 2>&1; rc=$?
+chk "-f: no page could be read, exit 2"     test "$rc" = 2
+li -f /dev/null >/dev/null 2>&1; rc=$?
+chk "-f: an empty file, exit 2"       test "$rc" = 2
+printf 'sol\n#nota\nMadrid\r\nnode.js\nuno,dos;tres. cuatro/cinco\\\\seis|siete_ocho-nueve:(diez) 7 covid19\nsol\n' > "$SB/own.txt"
+chk "-f without URLs: its words, cut at every symbol" test "$(li -f "$SB/own.txt" 2>/dev/null | tr '\n' ' ')" = "sol nota Madrid node js uno dos tres cuatro cinco seis siete ocho nueve diez covid19 covid "
+chk "-f: a line that looks like a URL among words is said" grep -q "taken as words" <<< "$(li -f "$SB/own.txt" 2>&1 >/dev/null)"
+chk "-f words with -m, -a and -n"           test "$(printf 'sol,mar' | li -f - -a 1-2 -n 1-3 | tr '\n' ' ')" = "sol sol1 sol2 mar mar1 mar2 1 2 3 "
+chk "-f words: -m leaves out the short ones" test "$(printf 'sol\nplaya\n' | li -f - -m 4)" = playa
+chk "-f words in Latin-1"                   test "$(printf 'ca\361a\n' | li -f -)" = caña
+chk "-f: a link inside a text does not make it a list of pages" test "$(echo 'ver https://example.com hoy' | li -f - -u a | tr '\n' ' ')" = "ver https example com hoy "
+chk "-f words after a page's"               test "$(echo sol | li "$u/txt" -f - | tr '\n' ' ')" = "plain words here sol "
+chk "-f: hostnames without https:// are pages" test "$(echo "${u#http://}/txt" | li -f - 2>&1 | grep -c '^[0-9.:]*/txt$')" = 0
+cat > "$SB/tty.py" <<'EOP'
+# tty.py ANSWERS OUT COMMAND...: runs it on a terminal of its own, typing the answers; "-": with no terminal
+import os, pty, signal, subprocess, sys
+answers, out, cmd = sys.argv[1], sys.argv[2], sys.argv[3:]
+if answers == "-":
+    with open(out, "wb") as f:
+        sys.exit(subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=f, start_new_session=True).returncode)
+pid, fd = pty.fork()
+if pid == 0:
+    os.dup2(os.open(out, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), 1)
+    os.execvp(cmd[0], cmd)
+signal.alarm(20)
+os.write(fd, "".join(a + "\n" for a in answers).encode())
+try:
+    while True:
+        data = os.read(fd, 4096)
+        if not data: break
+        sys.stdout.buffer.write(data)
+except OSError: pass
+sys.exit(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]))
+EOP
+at() { local a="$1"; shift; env -u http_proxy -u HTTP_PROXY -u all_proxy -u ALL_PROXY python3 -I "$SB/tty.py" "$a" "$SB/tty.out" "$L/lingo" "$@" > "$SB/tty.screen" 2>&1; }
+got() { tr '\n' ' ' < "$SB/tty.out"; }
+printf 'sol (%s/txt), luna\n%s/mix. fin\n' "$u" "$u" > "$SB/both.txt"
+at ad -f "$SB/both.txt"
+chk "a URL in a text: asked; a cuts it, d ignores it" test "$(got)" = "sol http txt luna fin "
+chk "the question shows the URL, without what surrounds it" bash -c 'tr -d "\r" < "$1" | grep -q "(2 left): $2/txt$"' _ "$SB/tty.screen" "$u"
+at bd -f "$SB/both.txt"
+chk "b: cut and its page read, in its place" test "$(got)" = "sol http txt plain words here luna fin "
+at cd -f "$SB/both.txt"
+chk "c: only its page"                      test "$(got)" = "sol plain words here luna fin "
+at g -f "$SB/both.txt"
+chk "g: c for all, asked once"              bash -c '[ "$1" = "sol plain words here luna casa covid2 covid mp3player player fin " ] && [ "$(grep -c "URL in the text" "$2")" = 1 ]' _ "$(got)" "$SB/tty.screen"
+at de -f "$SB/both.txt"
+chk "d, then e: a for those left"           test "$(got)" = "sol luna http mix fin "
+at xh -f "$SB/both.txt"
+chk "another key asks again; h ignores all" test "$(got)" = "sol luna fin "
+at f -f "$SB/both.txt"
+chk "f: b for all"                          bash -c 'grep -qx mix "$1" && grep -qx casa "$1" && grep -qx plain "$1"' _ "$SB/tty.out"
+at - -f "$SB/both.txt"
+chk "no terminal: cut into words, and said" bash -c '[ "$1" = "sol http txt luna mix fin " ] && grep -q "no terminal" "$2"' _ "$(got)" "$SB/tty.screen"
+at - -f "$SB/both.txt" -u c
+chk "-u: answered beforehand"               test "$(got)" = "sol plain words here luna casa covid2 covid mp3player player fin "
+at "" -f "$SB/urls.txt"
+chk "nothing but URLs: not asked"           bash -c '[ "$1" = "plain words here casa covid2 covid mp3player player " ] && ! grep -q "URL in" "$2"' _ "$(got)" "$SB/tty.screen"
+echo "sol $u/nope" | li -f - -u c > "$SB/li.out" 2>"$SB/li.err"; rc=$?
+chk "its page fails: said, the rest listed, exit 3" bash -c '[ "$1" = 3 ] && [ "$(cat "$2")" = sol ] && grep -q 404 "$3"' _ "$rc" "$SB/li.out" "$SB/li.err"
+chk "URLs set apart by commas are several"  test "$(echo "$u/txt,$u/mix;" | li -f - -u c | wc -l)" -eq 8
+for bad in "-u a" "-u z -f $SB/own.txt" "-f $SB/nofile" "-n 0" "-n 10" "-a" "-a 1-9" "-a 9-1 $u/" "-a -c $u/" "-n 9-1" "-n abc" "-n 9-1 $u/" "-n -c" "-n 1-9 -c $u/" "-n -m 3" ""; do
+  li $bad >/dev/null 2>&1; rc=$?
+  chk "refused: lingo $bad"                 test "$rc" = 2
+done
+kill "$srv_pid" 2>/dev/null
+
+echo "== HTTP_PROXY and HTTPS_PROXY (a local proxy; .invalid names only it knows)"
+cat > "$SB/proxy.py" <<'EOF'
+# Answers any http:// itself; a CONNECT ends in this same server, or 503 for "refused"
+import os, socket, sys, threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+class H(BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def note(self): open(sys.argv[1] + ".log", "a").write(self.command + " " + self.path + "\n")
+    def do_GET(self):
+        self.note(); body = b"<title>Through proxy</title>"
+        self.send_response(200); self.send_header("Content-Type", "text/html")
+        self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
+    def do_CONNECT(self):
+        self.note()
+        if "refused" in self.path: self.send_error(503); return
+        if "silent" in self.path: import time; time.sleep(8); return
+        if "drop" in self.path: self.close_connection = True; return
+        up = socket.create_connection(s.server_address); self.send_response(200); self.end_headers()
+        def pump(a, b):
+            try:
+                while (d := a.recv(4096)): b.sendall(d)
+            except OSError: pass
+            for x in (a, b):
+                try: x.shutdown(socket.SHUT_RDWR)
+                except OSError: pass
+        t = threading.Thread(target=pump, args=(up, self.connection), daemon=True); t.start()
+        pump(self.connection, up); self.close_connection = True
+s = ThreadingHTTPServer(("127.0.0.1", 0), H); s.daemon_threads = True
+open(sys.argv[1] + ".tmp", "w").write(str(s.server_address[1])); os.rename(sys.argv[1] + ".tmp", sys.argv[1])
+s.serve_forever()
+EOF
+python3 -I "$SB/proxy.py" "$SB/px" & srv_pid=$!
+for _ in 1 2 3 4 5 6 7 8 9 10; do [ -s "$SB/px" ] && break; sleep 0.2; done
+px=http://127.0.0.1:$(cat "$SB/px"); PL=$SB/px.log; : > "$PL"
+chk "lingo: HTTP_PROXY"                     test "$(HTTP_PROXY=$px "$L/lingo" http://page.invalid/ | tr '\n' ' ')" = "through proxy "
+HTTPS_PROXY=$px "$L/lingo" https://page.invalid/ >/dev/null 2>&1
+chk "lingo: HTTPS_PROXY"                    grep -qx "CONNECT page.invalid:443" "$PL"
+: > "$PL"
+HTTP_PROXY=$px http_proxy="" "$L/lingo" http://page.invalid/ >/dev/null 2>&1
+HTTP_PROXY=$px NO_PROXY=page.invalid "$L/lingo" http://page.invalid/ >/dev/null 2>&1
+chk "lower case wins, also empty; NO_PROXY goes direct" test ! -s "$PL"
+HTTP_PROXY=$px CTLOGS_API=http://api.invalid CTLOGS_API_KEY=abcdefgh12 "$L/ctlogs" --usage >/dev/null 2>&1 </dev/null
+chk "ctlogs: HTTP_PROXY"                    grep -q "^GET http://api.invalid/" "$PL"
+out=$(HTTPS_PROXY=$px HTTP_PROXY=$px "$L/canreach" --all -t 2 -f tsv -p 80 site.invalid,refused.invalid 2>"$SB/px.err" </dev/null)
+chk "canreach: a name only the proxy resolves" grep -q "^site.invalid	-	80	OK	200; \"Through proxy\".*resolved by the proxy, not here" <<< "$out"
+chk "canreach: one the proxy refuses is still NO_DNS" grep -q "^refused.invalid	-	-	NO_DNS	.*through the proxy: 80 refused by the proxy (503)" <<< "$out"
+chk "canreach says it goes through the proxy" grep -q "through the proxy of the environment" "$SB/px.err"
+: > "$PL"
+out=$(HTTPS_PROXY=$px HTTP_PROXY=$px "$L/canreach" --direct --all -t 2 -f tsv -p 80 site.invalid 2>/dev/null </dev/null)
+chk "canreach --direct: without it"         bash -c 'grep -q "	NO_DNS	" <<< "$1" && [ ! -s "$2" ]' _ "$out" "$PL"
+out=$(HTTPS_PROXY=$px NO_PROXY=127.0.0.1 "$L/canreach" --private --all -t 2 -f tsv -p 1 127.0.0.1 2>/dev/null </dev/null)
+chk "canreach: a host in NO_PROXY that refuses is not the proxy's fault" grep -q "NO_CONNECT	1 refused" <<< "$out"
+out=$(HTTPS_PROXY=$px "$L/canreach" --all -t 1 -f tsv -p 443 silent.invalid,drop.invalid 2>/dev/null </dev/null)
+chk "canreach: a proxy that says nothing is no connection to the host" test "$(grep -c "	NO_DNS	.*443 no answer through the proxy" <<< "$out")" = 2
+fn=$(sed -n '/^in_no_proxy()/,/^}/p;/^lower()/,/^}/p' "$B/canreach")
+chk "canreach: NO_PROXY=* in a folder with files" bash -c "cd / && set -u; $fn
+no_proxy='*'; in_no_proxy a.com && no_proxy='x.org, .b.com' && in_no_proxy c.b.com && ! in_no_proxy a.com && no_proxy='' && ! in_no_proxy a.com"
+HTTPS_PROXY=$px "$L/canreach" --all -t 2 -p 443 '*.certs.invalid' >/dev/null 2>&1 </dev/null
+chk "canreach: certificates too, through the proxy" grep -qi "^CONNECT certs.invalid:443" "$PL"
+"$L/canreach" --proxy nope.invalid >/dev/null 2>&1 </dev/null; rc=$?
+chk "canreach --proxy without a proxy set: an error" test "$rc" != 0
+HTTP_PROXY=$px lib '_git_net ls-remote http://repo.invalid/x.git' >/dev/null
+chk "olecharms: git through HTTP_PROXY"     grep -q "^GET http://repo.invalid/x.git" "$PL"
+HTTPS_PROXY=$px lib 'run_install_script tool https://script.invalid/i.sh' >/dev/null
+chk "olecharms: downloads through HTTPS_PROXY" grep -qx "CONNECT script.invalid:443" "$PL"
+HTTP_PROXY=$px OLECHARMS_ALLOW_ROOT=1 OLECHARMS_REPO=http://boot.invalid/o.git OLECHARMS_DIR=$SB/pxboot bash "$R/bootstrap.sh" >/dev/null 2>&1 </dev/null
+chk "bootstrap: HTTP_PROXY"                 grep -q "^GET http://boot.invalid/o.git" "$PL"
+kill "$srv_pid" 2>/dev/null
+mkdir -p "$SB/sudo-ok" "$SB/sudo-no"
+printf '#!/bin/sh\nexit 0\n' > "$SB/sudo-ok/sudo"
+printf '#!/bin/sh\ncase "$*" in *preserve-env*) exit 1 ;; esac\n' > "$SB/sudo-no/sudo"; chmod +x "$SB"/sudo-*/sudo
+chk "apt: sudo keeps the proxy, by name"    test "$(HTTP_PROXY=http://u:pw@p:1 NO_PROXY=x PATH="$SB/sudo-ok:$PATH" lib 'sudo_with_proxy; echo "${SUDO_CMD[*]}"')" = "sudo --preserve-env=http_proxy,no_proxy"
+chk "apt: a sudo that will not keep it is used without" bash -c 'grep -q "does not keep" <<< "$1" && grep -qx sudo <<< "$1"' _ "$(HTTP_PROXY=http://p:1 PATH="$SB/sudo-no:$PATH" lib 'sudo_with_proxy; echo "${SUDO_CMD[*]}"')"
+chk "apt: no proxy, plain sudo"             test "$(lib 'sudo_with_proxy; echo "${SUDO_CMD[*]}"')" = sudo
 
 echo "== ~/bin and its subfolders on PATH"
 mkdir -p "$H/bin/my tool/bin" "$H/bin/repo/.git/hooks" "$H/bin/docs"

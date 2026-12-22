@@ -121,6 +121,20 @@ chk "doctor: secrets file mode"            grep -q 'secrets file can be read by 
 chmod 600 "$SF"
 sed -i '/^if true; then$/,/^fi$/d' "$H/.bashrc"
 
+cp "$H/.zshrc" "$SB/zshrc.keep"; cp "$SF" "$SB/secrets.keep"
+echo new | $O secret set TWICE_TOKEN >/dev/null 2>&1
+printf 'export TWICE_TOKEN=old\nexport LAST_TOKEN=tail' > "$H/.zshrc"
+out=$(lib 'secret_import yes')
+chk "import: a different value already stored is kept, its line left, and said" bash -c '[ "$(. "$1"; echo "$TWICE_TOKEN")" = new ] && grep -qx "export TWICE_TOKEN=old" "$2" && grep -q "TWICE_TOKEN in .*not the value already stored" <<< "$3"' _ "$SF" "$H/.zshrc" "$out"
+chk "import: a last line without a newline is moved too" bash -c '[ "$(. "$1"; echo "$LAST_TOKEN")" = tail ] && ! grep -q LAST_TOKEN "$2" && grep -q "Moved 1 secret" <<< "$3"' _ "$SF" "$H/.zshrc" "$out"
+printf "export LATIN_TOKEN='caf\351'\n" >> "$SF"
+echo x | LC_ALL=C.UTF-8 $O secret set OTHER_TOKEN >/dev/null 2>&1
+chk "a badly encoded value does not vanish when another is stored" grep -aq '^export LATIN_TOKEN=' "$SF"
+mkdir -p "$SB/h s"; printf 'export SPACE_TOKEN=v\n' > "$SB/h s/.zshrc"
+HOME="$SB/h s" XDG_CONFIG_HOME="$SB/h s/.config" lib 'secret_import yes' >/dev/null
+chk "import: a home with a space in its path" bash -c '! grep -q SPACE_TOKEN "$1/.zshrc" && grep -q SPACE_TOKEN "$1/.config/olecharms/secrets"' _ "$SB/h s"
+cp "$SB/zshrc.keep" "$H/.zshrc"; cp "$SB/secrets.keep" "$SF"
+
 echo "== 3. loader: secrets, zsh extras, fzf"
 lib 'install_shell_commands' >/dev/null
 L=$SB/repo/scripts/olecharms-shell.sh
@@ -173,6 +187,40 @@ out=$(echo zz | script -qc "zsh -c \"source '$L'; olecharms secret set WRAP_TOKE
 chk "wrapper loads a new secret at once"   grep -qx 'got=zz' <<< "$out"
 rm -f "$SB/bin/fzf"
 lib 'secret_rm WRAP_TOKEN; secret_rm LEAK_TOKEN' >/dev/null
+
+echo "== proxy: HTTP_PROXY and the like in every shell"
+PF=$H/.config/olecharms/proxy
+unset http_proxy https_proxy all_proxy no_proxy HTTP_PROXY HTTPS_PROXY ALL_PROXY NO_PROXY
+pv() { (cd "$H" && "$@" 'echo "$HTTP_PROXY|$HTTPS_PROXY|$http_proxy|$https_proxy|$NO_PROXY|$no_proxy"' 2>/dev/null </dev/null | tail -n 1); }   # Ubuntu's bash greets a new home
+p=http://p.example.com:8080
+$O proxy set p.example.com:8080 >/dev/null 2>&1
+chk "one value for the four, in a new zsh"  test "$(pv env ZDOTDIR="$H" zsh -ic)" = "$p|$p|$p|$p||"
+echo "source '$L'" > "$SB/px.bash"
+chk "...and in a new bash"                  test "$(pv bash --rcfile "$SB/px.bash" -ic)" = "$p|$p|$p|$p||"
+chk "only you can read it"                  test "$(ls -l "$PF" | cut -c1-10)" = "-rw-------"
+$O proxy set HTTPS_PROXY "http://me:p'w@q.example.com:1" >/dev/null 2>&1
+$O proxy set NO_PROXY "localhost, .corp" >/dev/null 2>&1
+chk "one by one; NO_PROXY in both cases"    test "$(pv env ZDOTDIR="$H" zsh -ic)" = "$p|http://me:p'w@q.example.com:1|$p|$p|localhost,.corp|localhost,.corp"
+out=$($O proxy 2>&1)
+chk "shown without the password"            bash -c 'grep -q "HTTPS_PROXY *http://me:\*\*\*\*@q.example.com:1" <<< "$1" && ! grep -qF "p'"'"'w" <<< "$1"' _ "$out"
+cp "$PF" "$SB/proxy.before"
+for bad in "nonsense" "ftp://h:1" "http://h" "HTTP_PROXY" "FOO_PROXY http://h:1" "http_proxy h"; do
+  $O proxy set $bad >/dev/null 2>&1; rc=$?
+  chk "refused, nothing changed: proxy set $bad" bash -c '[ "$1" != 0 ] && cmp -s "$2" "$3"' _ "$rc" "$PF" "$SB/proxy.before"
+done
+$O proxy off HTTP_PROXY >/dev/null 2>&1
+chk "off NAME: only that one"               bash -c '! grep -q "^export HTTP_PROXY=" "$1" && grep -q "^export http_proxy=" "$1"' _ "$PF"
+printf 'one:1\n' | script -qc "$O proxy set" /dev/null >/dev/null 2>&1
+chk "asked: one value for the four"         test "$(grep -c "='http://one:1'$" "$PF")" = 4
+printf '\na:1\nbad\nb:2\n\n-\n\n' | script -qc "$O proxy set" /dev/null >/dev/null 2>&1
+chk "asked one by one: set, asked again, kept, removed" test "$(sed -n 's/^export \([a-zA-Z]*_[a-zA-Z]*\)=/\1=/p' "$PF" | grep -vi no_proxy | sort | tr '\n' ' ')" = "$(printf '%s\n' "HTTP_PROXY='http://a:1'" "HTTPS_PROXY='http://b:2'" "http_proxy='http://one:1'" | sort | tr '\n' ' ')"
+for s in zsh bash; do
+  out=$(cd "$H" && env http_proxy=x "$s" -c "source '$L'; olecharms proxy set w:1 >/dev/null 2>&1; echo on=\$HTTP_PROXY; olecharms proxy off >/dev/null 2>&1; echo off=\${HTTP_PROXY-gone},\${http_proxy-gone}" 2>/dev/null </dev/null)
+  chk "$s: set and off reach the shell at once" test "$(tr '\n' ' ' <<< "$out")" = "on=http://w:1 off=gone,gone "
+done
+$O proxy set http_proxy h:1 >/dev/null 2>&1; $O proxy off http_proxy >/dev/null 2>&1
+chk "off NAME, the last one: also gone"     test ! -e "$PF"
+chk "off: the file is gone"                 test ! -e "$PF"
 
 echo "== 4. bootstrap"
 mkdir -p "$SB/fake" && ( cd "$SB/fake" && git init -q -b master &&

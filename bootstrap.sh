@@ -14,6 +14,14 @@ set -u
 REPO="${OLECHARMS_REPO:-https://github.com/olemoudi/olecharms.git}"
 DIR="${OLECHARMS_DIR:-$HOME/olecharms}"
 
+# HTTP_PROXY, HTTPS_PROXY, ALL_PROXY and NO_PROXY count too: curl, git, wget
+# and apt read some of them only in lower case (which wins when both are set)
+for _v in http https all no; do
+    _u=$(printf '%s_proxy' "$_v" | tr 'a-z' 'A-Z'); _v=${_v}_proxy
+    [ -n "${!_v+x}" ] || [ -z "${!_u:-}" ] || export "$_v=${!_u}"
+done
+unset _v _u
+
 say()  { printf '\033[0;32m[+]\033[0m %s\n' "$*"; }
 fail() { printf '\033[0;31m[x]\033[0m %s\n' "$*" >&2; exit 1; }
 
@@ -53,7 +61,14 @@ if ! git_ok; then
             ;;
         *)
             if command -v apt-get >/dev/null 2>&1; then
-                with_tty sudo apt-get update -qq && with_tty sudo apt-get install -y git
+                # sudo drops the proxy variables unless told to keep them
+                keep=""
+                for v in http_proxy https_proxy all_proxy no_proxy; do
+                    [ -z "${!v:-}" ] || keep="$keep${keep:+,}$v"
+                done
+                [ -z "$keep" ] || keep="--preserve-env=$keep"
+                [ -z "$keep" ] || with_tty sudo "$keep" apt-get --version >/dev/null || keep=""
+                with_tty sudo ${keep:+"$keep"} apt-get update -qq && with_tty sudo ${keep:+"$keep"} apt-get install -y git
             elif command -v dnf >/dev/null 2>&1; then
                 with_tty sudo dnf install -y git
             elif command -v pacman >/dev/null 2>&1; then

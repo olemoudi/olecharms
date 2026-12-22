@@ -5010,10 +5010,10 @@ doctor_check_tools() {
         doc_why "Those commands stop working outside interactive shells: scripts, agents, editors."
         doc_hint "olecharms doctor --fix"
     fi
-    if [ "$OS" = macos ] && [ -n "$(sh "$SCRIPT_DIR/bin/unquarantine" -n -q 2>/dev/null)" ]; then
+    if [ "$OS" = macos ] && [ -n "$(sh "$SCRIPT_DIR/bin/unquarantine" -n -q "$HOME/bin" 2>/dev/null)" ]; then
         doc_warn "Downloads in ~/bin that macOS may refuse to run (quarantine mark)"
         doc_why "macOS marks what a browser downloads and blocks programs it cannot verify."
-        doc_hint "unquarantine -n lists them; unquarantine removes the mark, if you trust them"
+        doc_hint "unquarantine -n ~/bin lists them; unquarantine ~/bin removes the mark, if you trust them"
     fi
     if npm=$(npm_cmd) && prefix=$("$npm" prefix -g 2>/dev/null </dev/null) && [ -n "$prefix" ]; then
         if npm_prefix_writable "$prefix"; then

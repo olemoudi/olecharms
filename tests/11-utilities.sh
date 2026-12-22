@@ -140,7 +140,7 @@ for c in "$B"/*; do
   out=$(cd "$SB" && "$c" -h 2>&1 </dev/null); rc=$?
   chk "${c##*/} -h: examples, exit 0"       bash -c '[ "$1" = 0 ] && [ "$(grep -A1 "^Examples:" <<< "$2" | grep -c "^  [^ ]")" = 1 ] && ! grep -q "^set -\|^case " <<< "$2"' _ "$rc" "$out"
 done
-for c in canreach ctlogs jsonformat line lingo murder olecharms-clip timer trash tryna url; do
+for c in canreach ctlogs jsonformat line lingo murder olecharms-clip thog timer trash tryna unquarantine url; do
   out=$(cd "$SB" && script -qec "timeout 5 $B/$c" /dev/null 2>&1 </dev/null); rc=$?
   chk "$c alone at a terminal: the help with examples" bash -c '[ "$1" != 0 ] && [ "$1" != 124 ] && grep -q "^Examples:" <<< "$2"' _ "$rc" "$(tr -d '\r' <<< "$out")"
 done
@@ -516,6 +516,8 @@ chk "results.jsonl here: trufflehog's fields and thog's" bash -c '[ "$(jq -r "[.
 chk "results.jsonl is private"              test "$(stat -c %a "$D/run/results.jsonl")" = 600
 chk "trufflehog: no verification, no update, no way out" bash -c 'grep -qx -- --no-verification "$1" && grep -qx -- --no-update "$1" && grep -qx "proxy=http://127.0.0.1:9" "$1"' _ "$D/args"
 chk "dependency folders skipped"            grep -q node_modules "$D/rules"
+rm -f "$D/args"; out=$(th; th -a)
+chk "no folder given, -a or not: the help, no scan" bash -c '[ "$(grep -c "^Examples:" <<< "$1")" = 2 ] && [ "$(grep -c "^rc=2" <<< "$1")" = 2 ] && [ ! -e "$2" ]' _ "$out" "$D/args"
 out=$(th -a ../a)
 chk "-a: everything, nothing skipped"       bash -c 'grep -q "tests/db.txt:1" <<< "$1" && ! grep -q node_modules "$2" && ! grep -q "Left out" <<< "$1"' _ "$out" "$D/rules"
 chk "-a: control characters do not reach the terminal" bash -c '! grep -q "$(printf "\033")" <<< "$1"' _ "$out"

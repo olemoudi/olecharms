@@ -1,14 +1,15 @@
 #!/bin/sh
 # unquarantine — let downloaded programs run on macOS (removes its quarantine mark)
-# Usage: unquarantine [-n] [-q] [path...]   (no path: ~/bin; -n: only list; -q: only errors)
+# Usage: unquarantine [-n] [-q] path...   (-n: only list; -q: only errors)
 # Folders and .app bundles are done whole. Only for programs you trust: macOS
 # no longer checks who made them. Links inside a folder are not followed.
 #
 # Examples:
-#   unquarantine -n                 what is marked in ~/bin, changing nothing
-#   unquarantine                    let everything in ~/bin run
+#   unquarantine -n ~/bin           what is marked in ~/bin, changing nothing
+#   unquarantine ~/bin              let everything in ~/bin run
 #   unquarantine ~/Downloads/tool   one program (or folder, or .app)
-case "${1:-}" in -h|--help) sed -n '2,/^[^#]/s/^# \{0,1\}//p' "$0"; exit 0 ;; esac
+help() { sed -n '2,/^[^#]/s/^# \{0,1\}//p' "$0"; }
+case "${1:-}" in -h|--help) help; exit 0 ;; esac
 list="" quiet=""
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -20,15 +21,12 @@ while [ $# -gt 0 ]; do
     esac
     shift
 done
+[ $# -gt 0 ] || { help >&2; exit 2; }
 if [ "$(uname -s)" != Darwin ]; then
     [ -n "$quiet" ] || echo "unquarantine: only macOS marks downloads; nothing to do here"
     exit 0
 fi
 command -v xattr >/dev/null 2>&1 || { echo "unquarantine: xattr is missing" >&2; exit 1; }
-if [ $# -eq 0 ]; then
-    [ -d "$HOME/bin" ] || { [ -n "$quiet" ] || echo "unquarantine: there is no ~/bin"; exit 0; }
-    set -- "$HOME/bin"
-fi
 rc=0
 # Several files at once print as "file: attribute"; /dev/null keeps that form
 # when there is only one

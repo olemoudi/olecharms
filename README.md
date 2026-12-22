@@ -55,7 +55,7 @@ wt feature-x            # a git worktree per task or agent; wt rm feature-x
 pwd | copy              # the clipboard, the same on Linux, macOS, WSL and over SSH
 ctlogs 'jira.*example\.com' # hostnames in Certificate Transparency logs (asks for an API key once)
 ctlogs -c 'jira'        # the same, from what earlier searches cached: no credits
-unquarantine            # macOS: let the programs you downloaded into ~/bin run (or: unquarantine FILE)
+unquarantine ~/bin      # macOS: let the programs you downloaded into ~/bin run (or: unquarantine FILE)
 thog ~/work/project     # secrets in a folder (trufflehog, offline, noise filtered); also in results.jsonl
 lingo example.com/post  # the words of 4+ characters a person reads on a page (-m N; -c counts them)
 lingo -n                # the numbers from 1 to 9999, one a line (-n 2: to 99; -n 3: to 999; -n 1-500; -n 0001-9999 with zeros)

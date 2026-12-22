@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # thog — find secrets in a folder with trufflehog: offline, few false positives
-# Usage: thog [-a] [-o FILE] [folder|file]     (default: the current folder)
+# Usage: thog [-a] [-o FILE] folder|file     (thog . : the current folder)
 """Find secrets in a folder and everything below it, with trufflehog.
 
 Nothing leaves this machine: trufflehog runs without verification and without
@@ -326,15 +326,18 @@ def main():
                                      epilog="""Exit status: 0 nothing found, 1 something was, 2 an error or an incomplete scan.
 
 Examples:
-  thog                            the current folder
+  thog .                          the current folder
   thog ~/work/project             another one
   thog -a config.yml              one file, every candidate, no filters
   thog -o /tmp/found.jsonl .      the results in another file
   jq -r .Raw results.jsonl        only the secrets, afterwards""")
-    parser.add_argument("path", nargs="?", default=".", help="folder (or file) to search; default: the current one")
+    parser.add_argument("path", nargs="?", metavar="folder|file", help="what to search (. is the current folder)")
     parser.add_argument("-a", "--all", action="store_true", help="show every candidate: no filters, nothing skipped but binaries")
     parser.add_argument("-o", "--output", default="results.jsonl", metavar="FILE", help="default: results.jsonl here")
     args = parser.parse_args()
+    if args.path is None:       # never a scan nobody asked for
+        parser.print_help(sys.stderr)
+        sys.exit(2)
 
     target = os.path.realpath(args.path)
     if not os.path.exists(target):

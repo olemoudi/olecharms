@@ -283,14 +283,16 @@ UQ="$R/bin/unquarantine"
 mark() { printf '%s\n' "$H/bin/a" "$H/bin/my tool/b" "$SB/outside" > "$SB/marked"; }
 uq() { PATH="$F:$PATH" sh "$UQ" "$@" 2>&1; }
 mark
-chk "-n lists, changes nothing"             bash -c '[ "$(sort <<< "$1")" = "$(printf "%s\n" "$2/bin/a" "$2/bin/my tool/b" | sort)" ] && [ "$(wc -l < "$3")" -eq 3 ]' _ "$(uq -n)" "$H" "$SB/marked"
+chk "-n lists, changes nothing"             bash -c '[ "$(sort <<< "$1")" = "$(printf "%s\n" "$2/bin/a" "$2/bin/my tool/b" | sort)" ] && [ "$(wc -l < "$3")" -eq 3 ]' _ "$(uq -n "$H/bin")" "$H" "$SB/marked"
 out=$(lib 'OS=macos; DOC_OK=0 DOC_WARN=0 DOC_FAIL=0; doctor_check_tools')
 chk "doctor on macOS: reports ~/bin, clears nothing" bash -c 'grep -q "Downloads in ~/bin that macOS may refuse" <<< "$1" && [ "$(wc -l < "$2")" -eq 3 ]' _ "$out" "$SB/marked"
-uq >/dev/null
-chk "no path: ~/bin cleared, a link's target not" test "$(cat "$SB/marked")" = "$SB/outside"
+out=$(uq; echo "rc=$?"; uq -n; echo "rc=$?")
+chk "no path: the help, nothing cleared"    bash -c '[ "$(grep -c "^Examples:" <<< "$1")" = 2 ] && [ "$(grep -c "^rc=2" <<< "$1")" = 2 ] && [ "$(wc -l < "$2")" -eq 3 ]' _ "$out" "$SB/marked"
+uq "$H/bin" >/dev/null
+chk "a folder: ~/bin cleared, a link's target not" test "$(cat "$SB/marked")" = "$SB/outside"
 uq "$SB/outside" >/dev/null
 chk "one file"                              test ! -s "$SB/marked"
-mark; out=$(XATTR_STUCK="$H/bin/a" uq; echo "rc=$?")
+mark; out=$(XATTR_STUCK="$H/bin/a" uq "$H/bin"; echo "rc=$?")
 chk "a mark that stays: said, and it fails" bash -c 'grep -q "could not change .*/bin/a" <<< "$1" && grep -q "rc=1" <<< "$1"' _ "$out"
 echo "$H/.local/share/mise/installs/zz-q/1.0.0/zz-q" > "$SB/marked"
 withmise
@@ -298,7 +300,7 @@ lib 'OS=macos; HOME_TOOLS=("zz-q|aqua:x/zz-q||"); install_home_tools' >/dev/null
 nomise
 chk "a tool olecharms installs is cleared"  bash -c '[ -x "$1/zz-q" ] && [ ! -s "$2" ]' _ "$L" "$SB/marked"
 rm -f "$F/uname"
-out=$(uq; echo "rc=$?")
+out=$(uq "$H/bin"; echo "rc=$?")
 chk "elsewhere than macOS: nothing to do"   bash -c 'grep -q "only macOS" <<< "$1" && grep -q "rc=0" <<< "$1"' _ "$out"
 
 chmod -R u+w "$NPM_SYS"     # read-only like /usr: let the sandbox go

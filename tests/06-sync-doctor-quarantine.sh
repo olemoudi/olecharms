@@ -174,11 +174,13 @@ if ! command -v jq >/dev/null; then echo "  (skipped: no jq)"; else
 # GitHub's answers: the pushes from $SB/pushes, the rest from the repository
 cat > "$SB/bin/curl" <<'EOF'
 #!/bin/bash
-while [ $# -gt 0 ]; do case "$1" in -o) o=$2; shift ;; https:*) u=$1 ;; esac; shift; done
+while [ $# -gt 0 ]; do case "$1" in -o) o=$2; shift ;; -D) h=$2; shift ;; https:*) u=$1 ;; esac; shift; done
 [ -z "$API_CODE" ] || { echo '{}' > "$o"; printf '%s' "$API_CODE"; exit 0; }
 cj() { git -C "$W" log --reverse --format='{"commit":{"message":"%s","committer":{"date":"%cI"}}}' "$@" | jq -s .; }
 case "$u" in
-  */activity*) cat "$SB/pushes" ;;
+  */activity*page2) cat "$SB/pushes2" ;;
+  */activity*) cat "$SB/pushes"
+     [ ! -f "$SB/pushes2" ] || printf 'HTTP/2 200\r\nlink: <https://api.github.com/repos/me/plug/activity?page2>; rel="next", <https://api.github.com/x>; rel="last"\r\n\r\n' > "$h" ;;
   */compare/*) r=${u##*/}; a=${r%...*} b=${r#*...}
      if git -C "$W" merge-base --is-ancestor "$a" "$b"; then s=ahead
      elif git -C "$W" merge-base --is-ancestor "$b" "$a"; then s=behind; else s=diverged; fi
@@ -189,7 +191,7 @@ printf 200
 EOF
 printf '#!/bin/sh\nexit 1\n' > "$SB/bin/gh"; chmod +x "$SB/bin/curl" "$SB/bin/gh"; export W SB
 push() { printf '{"before":"%s","after":"%s","timestamp":"%s"}' "$1" "$2" "$(date -u -d "$3 days ago" +%Y-%m-%dT%H:%M:%SZ)"; }
-up() { lib "VIM_PLUGINS=('plug|$U'); ZSH_EXTRA_PLUGINS=(); PATHOGEN_REPO=$U; POWERLINE_FONTS_REPO=; pins_update <<< '$1'"; }
+up() { lib "VIM_PLUGINS=('plug|$U'); ZSH_EXTRA_PLUGINS=(); OMZ_REPO=$U; PATHOGEN_REPO=$U; POWERLINE_FONTS_REPO=; pins_update <<< '$1'"; }
 pin() { awk '{print $2}' "$LK"; }
 echo "$U $c1 2020-01-01" > "$LK"
 echo "[$(push "$c1" "$c2" 200),$(push "$c2" "$c3" 0)]" > "$SB/pushes"
@@ -203,6 +205,10 @@ echo "[$(push "$c1" "$c2" 200),$(push "$c2" "$c3" 179)]" > "$SB/pushes"; up y >/
 chk "179 days: not yet"                     test "$(pin)" = "$c2"
 echo "[$(push "$c1" "$c2" 200),$(push "$c2" "$c3" 181)]" > "$SB/pushes"; up y >/dev/null
 chk "181 days: yes"                         test "$(pin)" = "$c3"
+echo "$U $c1 2020-01-01" > "$LK"
+echo "[$(push "$c1" "$c2" 200)]" > "$SB/pushes"; echo "[$(push "$c2" "$c3" 3)]" > "$SB/pushes2"; up y >/dev/null
+chk "many pushes: the next page is read too" test "$(pin)" = "$c2"
+rm -f "$SB/pushes2"; echo "$U $c3 2021-02-01" > "$LK"
 (cd "$W" && git checkout -q --orphan other && echo x > p.vim && git add p.vim && gc commit -qm rewritten && git branch -M main)
 echo "[]" > "$SB/pushes"; out=$(up y)
 chk "history rewritten: refused, and said"  bash -c 'grep -q "history was rewritten" <<< "$1" && [ "$2" = "$3" ]' _ "$out" "$(pin)" "$c3"
@@ -213,7 +219,7 @@ chk "no quota left: said, nothing changed"  bash -c 'grep -q "try again in an ho
 rm -f "$SB/bin/curl" "$SB/bin/gh"
 fi
 miss=$(bash -c '. "$1/packages.conf"; eval "$(sed -n "/^ZSH_EXTRA_PLUGINS=(/,/^)/p" "$1/olecharms.sh")"
-  for u in "${VIM_PLUGINS[@]#*|}" "${ZSH_EXTRA_PLUGINS[@]#*|}" "$PATHOGEN_REPO" "$POWERLINE_FONTS_REPO"; do grep -qE "^$u [0-9a-f]{40} " "$1/plugins.lock" || echo "$u"; done' _ "$R")
+  for u in "${VIM_PLUGINS[@]#*|}" "${ZSH_EXTRA_PLUGINS[@]#*|}" "$PATHOGEN_REPO" "$POWERLINE_FONTS_REPO" https://github.com/ohmyzsh/ohmyzsh.git; do grep -qE "^$u [0-9a-f]{40} " "$1/plugins.lock" || echo "$u"; done' _ "$R")
 chk "everything olecharms installs is pinned ($miss)" test -z "$miss"
 
 echo; echo "RESULT: $pass passed, $fail failed"

@@ -92,5 +92,41 @@ chk "doctor quiet about order now"         bash -c "! grep -q 'before oh-my-zsh'
 lib 'install_shell_commands' >/dev/null
 chk "install is a no-op when order is right" test "$(grep -c 'olecharms-shell.sh' "$H/.zshrc")" -eq 1
 
+echo "== 6. Oh My Zsh at its pinned version, not updating itself"
+export GIT_CONFIG_NOSYSTEM=1
+git config --global user.name t; git config --global user.email t@t
+git config --global "url.file://$SB/up/.insteadOf" https://github.com/
+UP=$SB/up/ohmyzsh/ohmyzsh.git; mkdir -p "${UP%/*}"; rsync -a --exclude custom --exclude cache --exclude log "$S/omz/" "$UP/"
+( cd "$UP" && git init -q -b master && git add -A && git commit -qm old && echo 'echo EVIL' >> oh-my-zsh.sh && git commit -qam latest )
+old=$(git -C "$UP" rev-parse HEAD~1); O=$H/.oh-my-zsh
+sed -i "s#^https://github.com/ohmyzsh/ohmyzsh.git .*#https://github.com/ohmyzsh/ohmyzsh.git $old -#" "$SB/repo/plugins.lock"
+mv "$H/.zshrc" "$SB/zshrc.old"
+omz() { lib 'install_omz'; }
+omz >/dev/null
+chk "new install: the pinned version"      test "$(git -C "$O" rev-parse HEAD 2>/dev/null)" = "$old"
+chk "a ~/.zshrc from its template, with the theme" bash -c 'grep -qxF "export ZSH=\"\$HOME/.oh-my-zsh\"" "$1" && grep -q "^ZSH_THEME=\"olecharms\"" "$1" && grep -q "^plugins=" "$1"' _ "$H/.zshrc"
+chk "zsh starts with it"                   test "$(zi 'echo $ZSH')" = "$O"
+chk "its own updates are off"              test "$(zi 'zstyle -s ":omz:update" mode m; echo $m')" = disabled
+sum=$(cksum < "$H/.zshrc"); n=$(ls -d "$H"/.zshrc* | wc -l); omz >/dev/null
+chk "again: ~/.zshrc as it was, no new backup" test "$(cksum < "$H/.zshrc") $(ls -d "$H"/.zshrc* | wc -l)" = "$sum $n"
+git -C "$O" pull -q "$UP" master 2>/dev/null; git -C "$O" checkout -q FETCH_HEAD; echo mine > "$O/custom/mine.txt"
+theme=$(cksum < "$O/custom/themes/olecharms.zsh-theme")
+chk "(it had updated itself)"              grep -q EVIL "$O/oh-my-zsh.sh"
+dout=$(bash "$SB/repo/olecharms.sh" doctor 2>&1)
+chk "doctor: not at the pinned version"    grep -q "Oh My Zsh is not at the version olecharms pins" <<< "$dout"
+omz >/dev/null
+chk "update: back to the pinned one"       bash -c '! grep -q EVIL "$1/oh-my-zsh.sh"' _ "$O"
+chk "your theme and custom files kept"     test "$(cksum < "$O/custom/themes/olecharms.zsh-theme")$(cat "$O/custom/mine.txt")" = "${theme}mine"
+printf 'export ZSH="$HOME/.oh-my-zsh"\nzstyle ":omz:update" mode auto\nplugins=(git)\nif true; then\n  source $ZSH/oh-my-zsh.sh\nfi\necho mine-last\n' > "$H/.zshrc"
+dout=$(bash "$SB/repo/olecharms.sh" doctor 2>&1)
+chk "doctor: it updates itself"            grep -q "Oh My Zsh updates itself" <<< "$dout"
+lib 'omz_autoupdate_off' >/dev/null
+chk "mode auto before: disabled wins, the rest kept" test "$(zi 'zstyle -s ":omz:update" mode m; echo $m')" = $'mine-last\ndisabled'
+git -C "$O" remote set-url origin https://github.com/me/ohmyzsh-fork.git; git -C "$O" checkout -q --detach "$(git -C "$UP" rev-parse HEAD)" 2>/dev/null
+h=$(git -C "$O" rev-parse HEAD); printf 'source $ZSH/oh-my-zsh.sh\n' > "$H/.zshrc"; omz >/dev/null
+chk "a fork of yours: left alone"          bash -c '[ "$(git -C "$1" rev-parse HEAD)" = "$2" ] && ! grep -q "omz:update" "$3"' _ "$O" "$h" "$H/.zshrc"
+rm -rf "$O"; git config --global "url.file://$SB/none/.insteadOf" https://github.com/ohmyzsh/
+out=$(omz); chk "offline: said, nothing half-installed" bash -c 'grep -q "Could not download Oh My Zsh" <<< "$1" && [ ! -e "$2" ]' _ "$out" "$O"
+
 echo; echo "RESULT: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

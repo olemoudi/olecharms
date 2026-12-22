@@ -291,5 +291,64 @@ chk "bash -ic without a terminal: skipped"   bash -c '! grep -q FZF_SETUP_RAN <<
 out=$(zx script -qc "bash -ic 'echo READY'" /dev/null </dev/null)
 chk "bash at a terminal: fzf setup runs"     grep -q FZF_SETUP_RAN <<< "$out"
 
+echo "== keys: Ctrl-W, Ctrl-H and Ctrl-L on parameters (typed at a terminal)"
+cat > "$SB/keys.py" <<'PYT'
+import os, pty, select, subprocess, sys, termios, time
+# keys.py SHELL OUT ERASE TYPED...: what each TYPED leaves, as line|cursor
+shell, out, erase, cases = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4:]
+m, s = pty.openpty()
+a = termios.tcgetattr(s); a[6][termios.VERASE] = erase.encode(); termios.tcsetattr(s, termios.TCSANOW, a)
+p = subprocess.Popen([shell, "-i"], stdin=s, stdout=s, stderr=s, start_new_session=True, env={**os.environ, "TERM": "xterm-256color"})
+def drain(t):
+    end = time.time() + t
+    while time.time() < end:
+        if select.select([m], [], [], .05)[0]: os.read(m, 65536)
+def wait(n, t=15):
+    end = time.time() + t
+    while time.time() < end:
+        drain(.05)
+        if os.path.exists(out) and open(out).read().count("\n") >= n: return
+drain(1.5)
+if shell.endswith("zsh"):
+    os.write(m, b"bindkey -e; _pr() { print -r -- \"$BUFFER|$CURSOR\" >> %s; BUFFER=; }; zle -N _pr; bindkey '^X^P' _pr\r" % out.encode())
+else:
+    os.write(m, b"_pr() { printf '%%s|%%s\\n' \"$READLINE_LINE\" \"$READLINE_POINT\" >> %s; READLINE_LINE=; READLINE_POINT=0; }; bind -x '\"\\C-x\\C-p\": _pr'\r" % out.encode())
+drain(1)
+for i, c in enumerate(cases):
+    os.write(m, c.encode().decode("unicode_escape").encode("latin-1").decode("utf-8").encode()); drain(.15)
+    os.write(m, b"\x18\x10"); wait(i + 1)
+p.kill()
+PYT
+keys() { rm -f "$SB/keys.out"; (cd "$H" && ZDOTDIR=$H python3 "$SB/keys.py" "$@"); cat "$SB/keys.out" 2>/dev/null; }
+W='\x17' HH='\x08' LL='\x0c'
+for z in with without; do
+  [ $z = without ] && mv "$H/.local/share/olecharms/zsh-plugins" "$SB/zp.off"
+  out=$(keys "$(command -v zsh)" "$SB/keys.out" $'\x7f' \
+    "git commit -m \"two words\"$W" "ls a/b/c.txt  $W" "echo 'a b' \$(ls -l /tmp)$W$W" "echo 2>&1$W" "echo \"not closed$W" \
+    "cp one two$HH$HH" "cp one two$HH$HH$HH$HH" "cp 'a b' two\\x01$LL" "cp 'a b' two\\x01$LL$LL$LL" "cp one two\\x02$W" \
+    "cp one two$W$W\\x19" "$W$HH$LL" "echo a\\\\ b c$HH$HH" "ab\\x7f")
+  want='git commit -m |14
+ls |3
+echo |5
+echo |5
+echo |5
+cp one two|3
+cp one two|0
+cp '"'a b'"' two|3
+cp '"'a b'"' two|12
+cp one o|7
+cp one two|10
+|0
+echo a\ b c|5
+a|1'
+  chk "zsh $z the extras: as the shell splits them" test "$out" = "$want"
+  [ "$out" = "$want" ] || diff <(echo "$want") <(echo "$out") | sed 's/^/      /'
+done
+mv "$SB/zp.off" "$H/.local/share/olecharms/zsh-plugins"
+out=$(keys "$(command -v zsh)" "$SB/keys.out" $'\x08' "cp one two$HH" "cp one two$W")
+chk "a terminal whose Backspace is Ctrl-H: it deletes" test "$out" = $'cp one tw|9\ncp one |7'
+out=$(keys /bin/bash "$SB/keys.out" $'\x7f' "git commit -m \"two words\"$W" "cp one two$HH$HH" "cp 'a b' two\\x01$LL$LL" "ab\\x7f")
+chk "bash: the same, Ctrl-L to the end of the next" test "$out" = $'git commit -m |14\ncp one two|3\ncp \'a b\' two|8\na|1'
+
 echo; echo "RESULT: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

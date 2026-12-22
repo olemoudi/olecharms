@@ -17,7 +17,7 @@ olecharms/
 ├── olecharms.sh              # The single main script (all logic lives here)
 ├── README.md                  # Install command and everyday use
 ├── bootstrap.sh               # One-command setup of a new machine (git, clone, install)
-├── plugins.lock              # The commit each vim/zsh plugin, pathogen and the fonts are pinned to
+├── plugins.lock              # The commit of each vim/zsh plugin, Oh My Zsh, pathogen and the fonts
 ├── packages.conf              # Shared config: packages, plugins, fonts, post-install commands
 ├── global-aliases.sh          # Global aliases (created by `alias add --global` / `aliaslast`), loaded on every machine
 │                              #   (per-machine additions: ~/.config/olecharms/packages.local.conf)
@@ -209,7 +209,7 @@ The installation steps called by subcommands:
 - `install_plugins()` — installs each plugin of the `VIM_PLUGINS` array at its pinned version; `plugins_retire_unlisted()` moves plugins olecharms cloned (recorded in `~/.local/state/olecharms/managed-plugins`) that packages.conf no longer lists to `bundle_disabled` — never one put there by hand, and not when most of them would go at once
 - `install_vimrc()` — adds source line to `~/.vimrc` (idempotent, updates stale paths)
 - `install_fonts()` — clones powerline fonts or uses bundled copies, rebuilds font cache
-- `install_omz()` — installs Oh My Zsh, creates custom theme with random host color. An existing `~/.zshrc` is kept (`KEEP_ZSHRC=yes`; the installer would otherwise move it aside and replace a dotfiles symlink with its template) and `omz_add_to_zshrc()` prepends the oh-my-zsh lines to it
+- `install_omz()` — installs Oh My Zsh, creates custom theme with random host color. At its pinned version (see [Pinned versions](#pinned-versions)). An existing `~/.zshrc` is kept and `omz_add_to_zshrc()` prepends the oh-my-zsh lines to it
 - `install_zsh_extras()` — with `zsh_extras=on` (default), installs zsh-autosuggestions and zsh-syntax-highlighting at their pinned versions into `~/.local/share/olecharms/zsh-plugins/` (`zsh_extra_fetch()` never deletes a folder it did not create); fzf itself comes from the package lists
 - `run_post_commands()` — runs user-defined post-install commands
 
@@ -528,12 +528,17 @@ When multiple copies of the repo exist (e.g., a primary install at `/home/user/o
 ### Auto-fix on move
 The config stores `install_dir` (the directory olecharms was last run from). On every operational command (`install`, `update`, `check`, `status`, `config`), `main()` calls `fix_moved_install()` which compares the stored path against the current `SCRIPT_DIR`. If they differ, the installation folder was moved. For mutating commands (`install`/`update`/`config`), all stale paths are repaired automatically: the vimrc source line, RC file references, the binary symlink, and — via `restore_scheduled_features force` — the generated cleanup scripts and their crontab entries, which would otherwise point at the old location. For read-only commands (`check`/`status`), a warning is printed directing the user to run `install` or `update`.
 
+### Keys at the prompt
+`shell/lib/keys.zsh` and `keys.bash`, sourced by the loader at a terminal: Ctrl-W deletes the parameter before the cursor, Ctrl-H and Ctrl-L move to the previous and next one, Ctrl-X Ctrl-L clears the screen. In zsh they are widgets over the `(Z)` split of the line, so quotes, `$(...)` and escapes count as the shell counts them. bash uses readline's `shell-*-word` commands (Ctrl-L stops at the end of the parameter; bash 3.2 only has words). Where the terminal's Backspace sends Ctrl-H (`stty`: `erase = ^H`), Ctrl-H keeps deleting.
+
 ### Pinned versions
 Vim and zsh plugins run with the user's permissions in every session, so a stolen upstream account would mean code running on every machine. `plugins.lock` pins each repository (`URL commit date`) to a full commit hash, which git checks against what it downloads; `update` installs that and never follows a branch, and a repository without a pin is not installed. `doctor` warns when a plugin is at another version or its files changed.
 
 `olecharms vim update` (`pins_update()`) proposes newer versions: what the default branch pointed to `PIN_MIN_DAYS` (180) days ago (`pins_aged_commit()`). The age comes from GitHub's activity record (`/repos/X/activity`: the `before` of the first push after that day), not from the dates in the commits, which whoever writes them can set. It refuses a history that no longer contains the pinned commit and a main branch created more recently, shows the commits and a link to read them, asks, and writes the lock and the offline copies (`pins_bundle()`). Plugins of `packages.local.conf` are pinned in `~/.config/olecharms/plugins.lock`. Queries are anonymous, through `gh` when that quota is spent. The price is that a fix also takes 180 days, unless its commit is written in the lock by hand.
 
-Not covered: oh-my-zsh (its own installer and updater) and the tools of `HOME_TOOLS`.
+Oh My Zsh is pinned the same way: `install_omz()` clones it at that commit instead of running its installer, and takes an existing official checkout (`omz_is_upstream()`; a fork is left alone) to it. `omz_autoupdate_off()` writes `zstyle ':omz:update' mode disabled` in `~/.zshrc`, right before the line that loads it, or it would update itself from any new terminal. `custom/` (the theme, the user's files) is ignored by its git and stays.
+
+Not covered: the tools of `HOME_TOOLS` and the system packages.
 
 ### Bundled fallbacks
 All vim plugins, pathogen, and powerline fonts are bundled in `vimthings/`. If `git clone` fails (offline, firewalled), the bundled copy is used. This guarantees the environment works without network access.
@@ -618,7 +623,7 @@ Blocks are added with `append_block()` (one blank separator line, none when the 
 | Suite | Covers |
 |-------|--------|
 | `01-reliability` | Cleanup through a symlinked folder, hook/cron scheduling, generated scripts, aliases (gawk and mawk), CRLF config, switchsshkey, loader in zsh and bash |
-| `02-oh-my-zsh` | Loader order with oh-my-zsh, alias precedence (needs `~/.oh-my-zsh`, or `OLECHARMS_TEST_OMZ`; skipped otherwise) |
+| `02-oh-my-zsh` | Loader order with oh-my-zsh, alias precedence, its pinned version and self-update (needs `~/.oh-my-zsh`, or `OLECHARMS_TEST_OMZ`; skipped otherwise) |
 | `03-paranoid` | Paranoid mode: cleanup age, previews, Linux and Windows gVim traces, doctor |
 | `04-aliases` | aliaslast, history parsing, global aliases through a bare git remote, interactive picker |
 | `05-deletion-safety` | Every destructive path: refused folders, ctime, checkouts, symlinks, mass-removal brake, per-file checks |

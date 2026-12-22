@@ -116,10 +116,12 @@ MANAGED_PLUGINS_FILE="$OLECHARMS_STATE_DIR/managed-plugins"
 PINS_FILE="$SCRIPT_DIR/plugins.lock"
 LOCAL_PINS_FILE="$(dirname "$LOCAL_CONF_FILE")/plugins.lock"
 PIN_MIN_DAYS=180
+OMZ_REPO="https://github.com/ohmyzsh/ohmyzsh.git"
+OMZ_UPDATE_LINE="zstyle ':omz:update' mode disabled  # olecharms updates it, to a pinned version"
 # Shell history kept by olecharms (config shell_history), one file per shell
 HISTORY_DIR="$OLECHARMS_STATE_DIR/history"
 # Stamped into every generated script; `doctor` flags older ones.
-GENERATOR_VERSION=11
+GENERATOR_VERSION=12
 GENERATOR_STAMP="# olecharms-generator:"
 # Marks the plugin copies olecharms owns inside Windows' vimfiles\bundle
 WIN_MANAGED_STAMP=".olecharms-managed"
@@ -999,6 +1001,16 @@ fi
 # HTTP_PROXY and the like (olecharms proxy)
 if [ -f "$_olecharms_proxy" ] && [ -O "$_olecharms_proxy" ]; then
     . "$_olecharms_proxy"
+fi
+
+# Ctrl-W, Ctrl-H and Ctrl-L work on whole parameters (shell/lib/keys.*).
+# Before the extras: the syntax colours wrap the widgets that exist by then.
+if [ -n "$_olecharms_tty" ]; then
+    if [ -n "${ZSH_VERSION:-}" ] && [ -f "${_olecharms_bin%/*}/shell/lib/keys.zsh" ]; then
+        . "${_olecharms_bin%/*}/shell/lib/keys.zsh"
+    elif [ -n "${BASH_VERSION:-}" ] && [ -f "${_olecharms_bin%/*}/shell/lib/keys.bash" ]; then
+        . "${_olecharms_bin%/*}/shell/lib/keys.bash"
+    fi
 fi
 
 # Zsh extras (olecharms config → Zsh extras), interactive shells only: fzf's
@@ -4407,6 +4419,42 @@ omz_add_to_zshrc() {
     info "Added Oh My Zsh to the top of your existing $zshrc"
 }
 
+# True if $1 is a checkout of the official repository: a fork, or a copy
+# without git, is the user's own business
+omz_is_upstream() {
+    [ -d "$1/.git" ] || return 1
+    case "$(git -C "$1" remote get-url origin 2>/dev/null)" in
+        *[/:]ohmyzsh/ohmyzsh|*[/:]ohmyzsh/ohmyzsh.git|*[/:]robbyrussell/oh-my-zsh|*[/:]robbyrussell/oh-my-zsh.git) return 0 ;;
+    esac
+    return 1
+}
+
+# True if the last update mode ~/.zshrc sets before loading oh-my-zsh is
+# "disabled" (or it does not load it)
+omz_autoupdate_is_off() {
+    awk '/^[ \t]*zstyle .*:omz:update.*[ \t]mode[ \t]/ { off = ($0 ~ /[ \t]mode[ \t]+["\047]?disabled/) }
+         /^[ \t]*(source|\.)[ \t].*oh-my-zsh\.sh/ { loads = 1; exit }
+         END { exit (loads && !off) }' "$HOME/.zshrc" 2>/dev/null
+}
+
+# oh-my-zsh updates itself to its latest version from any new terminal, past
+# the one pinned: switch that off, on the line before the one that loads it.
+omz_autoupdate_off() {
+    local zshrc="$HOME/.zshrc" tmp rc
+    [ -f "$zshrc" ] && omz_is_upstream "${ZSH:-$HOME/.oh-my-zsh}" || return 0
+    omz_autoupdate_is_off && return 0
+    backup_file "$zshrc" || return 1
+    tmp=$(mktemp) || return 1
+    awk -v l="$OMZ_UPDATE_LINE" '
+        index($0, l) == 1 { next }
+        !done && /^[ \t]*(source|\.)[ \t].*oh-my-zsh\.sh/ { print l; done = 1 }
+        { print }' "$zshrc" > "$tmp" && write_file_contents "$tmp" "$zshrc"
+    rc=$?
+    rm -f "$tmp"
+    [ "$rc" -eq 0 ] && info "Oh My Zsh no longer updates itself (olecharms update does, to its pinned version)"
+    return "$rc"
+}
+
 install_omz() {
     if ! check_command zsh; then
         error "zsh is not installed. Install it manually: sudo apt-get install zsh"
@@ -4420,34 +4468,32 @@ install_omz() {
     # Install Oh My Zsh if not present
     if [ ! -d "$omz_dir" ]; then
         info "Installing Oh My Zsh into $omz_dir..."
-        local url=https://raw.githubusercontent.com/ohmyzsh/ohmyzsh/master/tools/install.sh installer="" keep=no
-        if check_command curl; then
-            installer=$(curl -fsSL --connect-timeout 15 --max-time 120 "$url")
-        elif check_command wget; then
-            installer=$(wget -qO- -T 30 -t 2 "$url")
+        local pin
+        pin=$(pin_of "$OMZ_REPO") || { error "Oh My Zsh has no pinned version in $PINS_FILE"; return 1; }
+        mkdir -p "$(dirname "$omz_dir")"
+        if ! pin_clone "$OMZ_REPO" "$pin" "$omz_dir"; then
+            error "Could not download Oh My Zsh (offline?)"
+            return 1
+        fi
+        # What its own installer does, except that an existing ~/.zshrc stays:
+        # that one moves it aside and puts the template in its place
+        if [ -e "$HOME/.zshrc" ] || [ -L "$HOME/.zshrc" ]; then
+            omz_add_to_zshrc "$omz_dir"
         else
-            error "Neither curl nor wget available. Cannot install Oh My Zsh."
-            return 1
+            local zsh_path="$omz_dir"
+            [ "$omz_dir" = "$HOME/.oh-my-zsh" ] && zsh_path='$HOME/.oh-my-zsh'
+            ZP="$zsh_path" awk '/^export ZSH=/ { print "export ZSH=\"" ENVIRON["ZP"] "\""; next } { print }' \
+                "$omz_dir/templates/zshrc.zsh-template" > "$HOME/.zshrc" || return 1
         fi
-        if [ -z "$installer" ]; then
-            error "Could not download the Oh My Zsh installer (offline?)"
-            return 1
+    elif omz_is_upstream "$omz_dir"; then
+        local pin
+        if pin=$(pin_of "$OMZ_REPO"); then
+            pin_update "$OMZ_REPO" "$pin" "$omz_dir" "Oh My Zsh" && info "Oh My Zsh at its pinned version, ${pin:0:7} ($omz_dir)"
         fi
-        # The installer moves an existing ~/.zshrc aside and puts its template
-        # in its place: the user's own config stops loading, and a dotfiles
-        # symlink becomes a plain file. Keep it, and add oh-my-zsh to it.
-        [ -e "$HOME/.zshrc" ] && keep=yes
-        KEEP_ZSHRC=$keep sh -c "$installer" "" --unattended
-
-        # Verify the install actually worked
-        if [ ! -d "$omz_dir" ]; then
-            error "Oh My Zsh installation failed"
-            return 1
-        fi
-        [ "$keep" = yes ] && omz_add_to_zshrc "$omz_dir"
     else
-        info "Oh My Zsh already installed ($omz_dir)"
+        info "Oh My Zsh in $omz_dir is not a clone of the official one: left as it is"
     fi
+    omz_autoupdate_off
 
     # Create custom theme with random host color (only on first install)
     local theme_dir="${ZSH_CUSTOM:-$omz_dir/custom}/themes"
@@ -6374,7 +6420,23 @@ doctor_check_zsh() {
     doc_section "Zsh / Oh My Zsh"
     local omz_dir="${ZSH:-$HOME/.oh-my-zsh}" theme
     if [ -d "$omz_dir" ]; then
-        doc_ok "Oh My Zsh at $omz_dir"
+        local pin
+        if ! omz_is_upstream "$omz_dir" || ! pin=$(pin_of "$OMZ_REPO"); then
+            doc_ok "Oh My Zsh at $omz_dir (your own copy: olecharms does not update it)"
+        elif [ "$(git -C "$omz_dir" rev-parse HEAD 2>/dev/null)" != "$pin" ]; then
+            doc_warn "Oh My Zsh is not at the version olecharms pins (${pin:0:7})"
+            doc_why "It runs in every terminal: only versions public for $PIN_MIN_DAYS days are pinned, in case its repository is compromised."
+            doc_hint "olecharms update"
+        elif [ -n "$(git -C "$omz_dir" status --porcelain -uno 2>/dev/null)" ]; then
+            doc_warn "The files of Oh My Zsh are not those of its version: changed on this machine"
+            doc_hint "git -C $(home_tilde "$omz_dir") diff"
+        else
+            doc_ok "Oh My Zsh at $omz_dir, at its pinned version"
+        fi
+        if omz_is_upstream "$omz_dir" && ! omz_autoupdate_is_off; then
+            doc_warn "Oh My Zsh updates itself to its latest version, past the pinned one"
+            doc_hint "olecharms update"
+        fi
     else
         doc_fail "Oh My Zsh not installed"
         doc_hint "olecharms update"
@@ -6922,6 +6984,7 @@ run_local_steps() {
     create_vim_dirs
     install_vimrc
     install_shell_commands
+    omz_autoupdate_off
     install_binary
     install_bin_links
     install_editor_env
@@ -8104,16 +8167,29 @@ vim_plugin_version() {
     fi
 }
 
-# GitHub's API ($1: path); the answer goes to file $2
+# GitHub's API ($1: path); the answer goes to file $2, and the path of the
+# next page, if there is one, to PINS_NEXT
+pins_next() {
+    PINS_NEXT=$(tr -d '\r' < "$1" | sed -n 's/^[Ll]ink:.*<https:\/\/api\.github\.com\/\([^>]*\)>; rel="next".*/\1/p' | tail -n 1)
+}
 pins_api() {
     local code
-    code=$(curl -sS -L --connect-timeout 15 --max-time 60 -o "$2" -w '%{http_code}' \
+    PINS_NEXT=""
+    : > "$2.head"
+    code=$(curl -sS -L --connect-timeout 15 --max-time 60 -o "$2" -D "$2.head" -w '%{http_code}' \
         -H 'Accept: application/vnd.github+json' "https://api.github.com/$1" 2>/dev/null) || code=000
     case "$code" in
-        200) return 0 ;;
+        200) pins_next "$2.head"; return 0 ;;
         403|429)
             # 60 an hour without an account, shared by everyone behind this IP
-            check_command gh && gh api "$1" > "$2" 2>/dev/null && return 0
+            if check_command gh && gh api -i "$1" > "$2.all" 2>/dev/null; then
+                tr -d '\r' < "$2.all" | awk -v h="$2.head" -v b="$2" '
+                    BEGIN { printf "" > b } body { print > b; next } $0 == "" { body = 1; next } { print > h }'
+                rm -f "$2.all"
+                pins_next "$2.head"
+                return 0
+            fi
+            rm -f "$2.all"
             PINS_ERR="GitHub allows no more queries for now: try again in an hour, or log in with gh" ;;
         000) PINS_ERR="GitHub cannot be reached" ;;
         *)   PINS_ERR="GitHub answered $code" ;;
@@ -8132,14 +8208,18 @@ pins_aged_commit() {
     branch=$(awk '$1 == "ref:" { sub("^refs/heads/", "", $2); print $2; exit }' <<< "$refs")
     head=$(awk '$2 == "HEAD" && $1 != "ref:" { print $1; exit }' <<< "$refs")
     [ -n "$branch" ] && [ -n "$head" ] || { PINS_ERR="its repository cannot be read"; return 1; }
-    pins_api "repos/$slug/activity?ref=refs/heads/$branch&time_period=year&direction=asc&per_page=100" "$tmp" || return 1
     cutoff=$(( $(date +%s) - PIN_MIN_DAYS * 86400 ))
-    # The first push after that day says what was there before it
-    PINS_FOUND=$(jq -r --argjson c "$cutoff" '[.[] | select((.timestamp | fromdate) > $c)] | sort_by(.timestamp) | .[0].before // ""' "$tmp" 2>/dev/null) ||
-        { PINS_ERR="GitHub's answer was not understood"; return 1; }
+    PINS_NEXT="repos/$slug/activity?ref=refs/heads/$branch&time_period=year&direction=asc&per_page=100"
+    # The first push after that day says what was there before it. Oldest
+    # first, 100 a page: a busy project needs a few pages.
+    for n in 1 2 3 4 5 6 7 8 9 10; do
+        pins_api "$PINS_NEXT" "$tmp" || return 1
+        PINS_FOUND=$(jq -r --argjson c "$cutoff" '[.[] | select((.timestamp | fromdate) > $c)] | sort_by(.timestamp) | .[0].before // ""' "$tmp" 2>/dev/null) ||
+            { PINS_ERR="GitHub's answer was not understood"; return 1; }
+        [ -z "$PINS_FOUND" ] && [ -n "$PINS_NEXT" ] || break
+    done
     if [ -z "$PINS_FOUND" ]; then
-        n=$(jq length "$tmp" 2>/dev/null)
-        [ "${n:-100}" -lt 100 ] || { PINS_ERR="too many pushes to tell: pin it by hand"; return 1; }
+        [ -z "$PINS_NEXT" ] || { PINS_ERR="too many pushes to tell: pin it by hand"; return 1; }
         PINS_FOUND=$head        # nothing pushed since
     fi
     case "$PINS_FOUND" in
@@ -8189,7 +8269,7 @@ pins_update() {
         check_command "$cmd" || { error "olecharms vim update needs $cmd"; return 1; }
     done
     for entry in ${VIM_PLUGINS[@]+"${VIM_PLUGINS[@]}"} "${ZSH_EXTRA_PLUGINS[@]}"; do urls+=("${entry#*|}"); done
-    urls+=("$PATHOGEN_REPO")
+    urls+=("$OMZ_REPO" "$PATHOGEN_REPO")
     [ -z "${POWERLINE_FONTS_REPO:-}" ] || urls+=("$POWERLINE_FONTS_REPO")
     tmp=$(mktemp) || return 1
     echo "Looking for versions that have been public for $PIN_MIN_DAYS days or more..."
@@ -8219,6 +8299,7 @@ pins_update() {
                    failed=1; continue ;;
             esac
             n=$(jq -r .total_commits "$tmp")
+            # (its commits come 250 at most, oldest first)
             date=$(jq -r '.commits[-1].commit.committer.date[:10]' "$tmp")
             echo -e "\n${BOLD}$slug${NC}: ${pin:0:7} → ${PINS_FOUND:0:7} ($date), $n commit(s)"
             # Without control characters: the text is a stranger's
@@ -8229,7 +8310,7 @@ pins_update() {
         [[ "$date" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || date=-
         news+=("$url $PINS_FOUND $date")
     done
-    rm -f "$tmp"
+    rm -f "$tmp" "$tmp.head"
     echo ""
     if [ ${#news[@]} -eq 0 ]; then
         [ "$failed" -eq 0 ] || { warn "Some could not be checked; the rest have nothing new"; return 1; }
@@ -8259,7 +8340,7 @@ cmd_vim() {
         -h|--help)
             echo "Usage: olecharms vim [plugin]     what each vim plugin is for, and its keys"
             echo "       olecharms vim update       look for newer versions, at least $PIN_MIN_DAYS days old, and"
-            echo "                                  pin them if you accept (zsh's plugins too)"
+            echo "                                  pin them if you accept (Oh My Zsh and zsh's plugins too)"
             echo ""
             echo "Examples:"
             echo "  olecharms vim               all of them, one line each"
@@ -8457,7 +8538,7 @@ cmd_help() {
     echo "            machines"
     echo "  status    Show what's installed with version info"
     echo "  vim       What each vim plugin is for and its keys: olecharms vim [plugin]."
-    echo "            'vim update' looks for newer versions of them, $PIN_MIN_DAYS days old at least"
+    echo "            'vim update' looks for newer versions, of Oh My Zsh too, $PIN_MIN_DAYS days old at least"
     echo "  config    Interactive menu: downloads cleanup, paranoid mode, Windows sync (WSL),"
     echo "            settings shared by all your machines, zsh extras (fzf...), shell"
     echo "            history, instructions for coding agents, mise"
@@ -8478,6 +8559,12 @@ cmd_help() {
     echo ""
     echo -e "${BLUE}Aliases:${NC}"
     alias_usage
+
+    echo ""
+    echo -e "${BLUE}Keys at the prompt:${NC}"
+    echo "  Ctrl-W    Delete the parameter before the cursor (\"in quotes\" is one); Ctrl-Y: back"
+    echo "  Ctrl-H    To the previous parameter          Ctrl-L    To the next one"
+    echo "  Ctrl-X Ctrl-L   Clear the screen (or: clear)"
 
     # Dynamically list shell commands from shell/*.sh
     local shell_files=("$SHELL_DIR"/*.sh)

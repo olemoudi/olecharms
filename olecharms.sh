@@ -4604,6 +4604,14 @@ tldr_cache_update() {
     return 0
 }
 
+# macOS: remove the quarantine mark from what olecharms itself installed ($@),
+# or Gatekeeper refuses to run it. curl does not set the mark, but a terminal
+# app may pass it on to what runs inside it. Never fails the install.
+clear_quarantine() {
+    [ "$OS" = macos ] || return 0
+    sh "$SCRIPT_DIR/bin/unquarantine" -q -- "$@" || true
+}
+
 # mise: on Linux (no apt package) and on a Mac without Homebrew, the release
 # binary from GitHub, checked against the release's SHA-256 list, into
 # ~/.local/bin. Only a mise that olecharms installed is updated; one installed
@@ -4661,6 +4669,7 @@ install_mise() {
         return 1
     fi
     chmod +x "$tmp/mise"
+    clear_quarantine "$tmp/mise"
     if ! "$tmp/mise" --version >/dev/null 2>&1; then
         rm -rf "$tmp"
         error "mise: the downloaded program does not run here; not installed"
@@ -4688,6 +4697,7 @@ mise_install_other_ways() {
         return 0
     fi
     if run_install_script mise "${OLECHARMS_MISE_SCRIPT:-$MISE_SCRIPT_URL}" && [ -x "$BIN_DIR/mise" ]; then
+        clear_quarantine "$BIN_DIR/mise"
         info "mise installed in $(home_tilde "$BIN_DIR") by its install script"
         return 0
     fi
@@ -4881,7 +4891,7 @@ run_install_script() {
 # Each HOME_TOOLS command that is still missing: mise, then npm, then the
 # install script, as its entry allows
 install_home_tools() {
-    local entry cmd tool pkg url how
+    local entry cmd tool pkg url how real
     HOME_INSTALLED=()
     HOME_FAILED=()
     for entry in "${HOME_TOOLS[@]}"; do
@@ -4898,6 +4908,8 @@ install_home_tools() {
         fi
         if [ -n "$how" ]; then
             HOME_INSTALLED+=("$cmd ($how)")
+            real=$(type -P "$cmd" 2>/dev/null) || real="$BIN_DIR/$cmd"
+            clear_quarantine "$(resolve_link "$real")"
         else
             HOME_FAILED+=("$cmd")
         fi
@@ -4936,6 +4948,11 @@ doctor_check_tools() {
         doc_warn "Broken links in $(home_tilde "$BIN_DIR"): ${broken[*]} (mise no longer has that version)"
         doc_why "Those commands stop working outside interactive shells: scripts, agents, editors."
         doc_hint "olecharms doctor --fix"
+    fi
+    if [ "$OS" = macos ] && [ -n "$(sh "$SCRIPT_DIR/bin/unquarantine" -n -q 2>/dev/null)" ]; then
+        doc_warn "Downloads in ~/bin that macOS may refuse to run (quarantine mark)"
+        doc_why "macOS marks what a browser downloads and blocks programs it cannot verify."
+        doc_hint "unquarantine -n lists them; unquarantine removes the mark, if you trust them"
     fi
     if npm=$(npm_cmd) && prefix=$("$npm" prefix -g 2>/dev/null </dev/null) && [ -n "$prefix" ]; then
         if npm_prefix_writable "$prefix"; then

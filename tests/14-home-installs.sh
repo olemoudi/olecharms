@@ -263,6 +263,44 @@ lib 'disable_paranoid_mode' >/dev/null
 out=$(lib 'OS=macos; paranoid_print_targets')
 chk "paranoid mode says MacVim's history goes too" has "~/.viminfo, MacVim too" "$out"
 
+echo "== 8. macOS quarantine mark"
+# xattr: a file is marked when its path is in $SB/marked
+cat > "$F/xattr" <<'EOF'
+#!/bin/bash
+if [ "$1" = -d ]; then
+    [ "$3" = "$XATTR_STUCK" ] && exit 1
+    grep -qxF -- "$3" "$SB/marked" || exit 1
+    grep -vxF -- "$3" "$SB/marked" > "$SB/marked.new"; mv "$SB/marked.new" "$SB/marked"; exit 0
+fi
+for f in "$@"; do grep -qxF -- "$f" "$SB/marked" && echo "$f: com.apple.quarantine"; done
+exit 0
+EOF
+printf '#!/bin/sh\n[ "$1" = -s ] && { echo Darwin; exit; }\nexec /usr/bin/uname "$@"\n' > "$F/uname"
+chmod +x "$F/xattr" "$F/uname"
+mkdir -p "$H/bin/my tool"; touch "$H/bin/a" "$H/bin/clean" "$H/bin/my tool/b" "$SB/outside"
+ln -s "$SB/outside" "$H/bin/link"
+UQ="$R/bin/unquarantine"
+mark() { printf '%s\n' "$H/bin/a" "$H/bin/my tool/b" "$SB/outside" > "$SB/marked"; }
+uq() { PATH="$F:$PATH" sh "$UQ" "$@" 2>&1; }
+mark
+chk "-n lists, changes nothing"             bash -c '[ "$(sort <<< "$1")" = "$(printf "%s\n" "$2/bin/a" "$2/bin/my tool/b" | sort)" ] && [ "$(wc -l < "$3")" -eq 3 ]' _ "$(uq -n)" "$H" "$SB/marked"
+out=$(lib 'OS=macos; DOC_OK=0 DOC_WARN=0 DOC_FAIL=0; doctor_check_tools')
+chk "doctor on macOS: reports ~/bin, clears nothing" bash -c 'grep -q "Downloads in ~/bin that macOS may refuse" <<< "$1" && [ "$(wc -l < "$2")" -eq 3 ]' _ "$out" "$SB/marked"
+uq >/dev/null
+chk "no path: ~/bin cleared, a link's target not" test "$(cat "$SB/marked")" = "$SB/outside"
+uq "$SB/outside" >/dev/null
+chk "one file"                              test ! -s "$SB/marked"
+mark; out=$(XATTR_STUCK="$H/bin/a" uq; echo "rc=$?")
+chk "a mark that stays: said, and it fails" bash -c 'grep -q "could not change .*/bin/a" <<< "$1" && grep -q "rc=1" <<< "$1"' _ "$out"
+echo "$H/.local/share/mise/installs/zz-q/1.0.0/zz-q" > "$SB/marked"
+withmise
+lib 'OS=macos; HOME_TOOLS=("zz-q|aqua:x/zz-q||"); install_home_tools' >/dev/null
+nomise
+chk "a tool olecharms installs is cleared"  bash -c '[ -x "$1/zz-q" ] && [ ! -s "$2" ]' _ "$L" "$SB/marked"
+rm -f "$F/uname"
+out=$(uq; echo "rc=$?")
+chk "elsewhere than macOS: nothing to do"   bash -c 'grep -q "only macOS" <<< "$1" && grep -q "rc=0" <<< "$1"' _ "$out"
+
 chmod -R u+w "$NPM_SYS"     # read-only like /usr: let the sandbox go
 echo; echo "RESULT: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

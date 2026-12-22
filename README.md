@@ -40,6 +40,7 @@ olecharms doctor --fix  # find what is broken and repair it (asks first)
 olecharms proxy set http://host:8080  # HTTP(S)_PROXY and http(s)_proxy in every shell (off: remove)
 olecharms config        # downloads cleanup, paranoid mode, shared settings, zsh extras
 olecharms help          # every command
+oc sync                 # oc is short for olecharms in your shell (unless OpenShift's oc is installed)
 ```
 
 Handy commands it adds (`olecharms help` lists them all, and

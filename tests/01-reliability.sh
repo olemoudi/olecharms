@@ -137,6 +137,17 @@ for sh in zsh bash; do
   chk "$sh: loader defines olecharms + mkcd" $sh -c "source '$SB/repo/scripts/olecharms-shell.sh'; type olecharms >/dev/null && type mkcd >/dev/null"
 done
 
+mkdir -p "$SB/ocbin"; printf '#!/bin/sh\necho openshift\n' > "$SB/ocbin/oc"; chmod +x "$SB/ocbin/oc"
+for sh in zsh bash; do
+  # On a line of its own, typed: an alias counts from the next line on
+  printf '%s\n' "source '$SB/repo/scripts/olecharms-shell.sh'" "source '$SB/repo/scripts/olecharms-shell.sh'" 'oc version-of-nothing; echo "rc=$?"' > "$SB/oc.sh"
+  opt=""; [ "$sh" = bash ] && opt="-O expand_aliases"
+  out=$(PATH=/usr/bin:/bin $sh $opt "$SB/oc.sh" 2>&1 </dev/null)
+  chk "$sh: oc is olecharms"               grep -q "Unknown command: version-of-nothing" <<< "$out"
+  out=$(PATH="$SB/ocbin:/usr/bin:/bin" $sh $opt "$SB/oc.sh" 2>&1 </dev/null)
+  chk "$sh: an oc of yours is left alone"  bash -c 'grep -qx openshift <<< "$1" && ! grep -q "Unknown command" <<< "$1"' _ "$out"
+done
+
 echo "== 13. settings of yours that used to break it"
 lib 'config_ensure >/dev/null; config_set daily_doctor on; restore_scheduled_features' >/dev/null
 LO=$SB/repo/scripts/olecharms-shell.sh HK=$SB/repo/scripts/olecharms-hook.sh

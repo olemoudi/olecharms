@@ -113,7 +113,7 @@ MANAGED_PLUGINS_FILE="$OLECHARMS_STATE_DIR/managed-plugins"
 # Shell history kept by olecharms (config shell_history), one file per shell
 HISTORY_DIR="$OLECHARMS_STATE_DIR/history"
 # Stamped into every generated script; `doctor` flags older ones.
-GENERATOR_VERSION=10
+GENERATOR_VERSION=11
 GENERATOR_STAMP="# olecharms-generator:"
 # Marks the plugin copies olecharms owns inside Windows' vimfiles\bundle
 WIN_MANAGED_STAMP=".olecharms-managed"
@@ -1232,6 +1232,8 @@ olecharms() {
     fi
     return $_olecharms_rc
 }
+# oc for short, unless something has that name (OpenShift's client, say)
+command -v oc >/dev/null 2>&1 || alias oc=olecharms
 LOADER_EOF
     } > "$tmp"
     commit_generated "$tmp" "$SHELL_LOADER"
@@ -1753,7 +1755,7 @@ aliaslast_history() {
         index($0, soh) || index($0, "\t") { next }
         { sub(/[ ]+$/, "") }
         !NF { next }
-        /^[ ]*([^ ]*\/)?olecharms(\.sh)?[ ]+aliaslast([ ]|$)/ { next }
+        /^[ ]*(([^ ]*\/)?olecharms(\.sh)?|oc)[ ]+aliaslast([ ]|$)/ { next }
         { line[++n] = $0 }
         END {
             for (i = n; i >= 1 && kept < 300; i--)
@@ -5208,6 +5210,32 @@ agents_targets() {
     return 0
 }
 
+# What agents are told about command $1 of bin/: when to use it and how to
+# without being asked anything. One without a note here gets its description
+# (line 2 of the file), so a new command is never missing. Returns 1 for
+# those that are of no use to an agent.
+agents_command_note() {
+    local note
+    case "$1" in
+        ssk)     return 1 ;;    # told under the identities
+        scratch|timer) return 1 ;;      # an editor, a bell: for people
+        unquarantine) [ "$OS" = macos ] || return 1
+                 echo "\`unquarantine <path>\` lets a downloaded program run on macOS; only for programs the user trusts: ask first." ;;
+        trash)   echo "\`trash <paths>\` deletes recoverably (Recycle Bin, Trash or a 30-day quarantine): use it instead of \`rm -rf\` for the user's files." ;;
+        olecharms-clip) echo "\`olecharms-clip copy\` (stdin) / \`olecharms-clip paste\`: the system clipboard." ;;
+        ctlogs)  echo "\`ctlogs '<regex>'\` lists hostnames from Certificate Transparency logs (ctlogs.dev); each page costs the user an API credit, so try \`ctlogs -c '<regex>'\` (the local cache, free) first. Without a working key it goes on anonymously with the first page only: tell the user to run \`ctlogs --key\` rather than looking for a key." ;;
+        thog)    echo "\`thog <folder>\` finds secrets in a folder with trufflehog, offline; it prints them and writes them in clear to results.jsonl in the current folder: never commit that file." ;;
+        canreach) echo "\`canreach <file|fqdn,fqdn>\` checks whether hostnames are reachable from this connection (DNS, private IPs, web ports, redirects, wildcards); \`-n -f tsv\` for a plain table and no questions; it shows only the hostnames that connected unless \`--all\`. It never scans ports: suggest the scan it prints instead of running one." ;;
+        lingo)   echo "\`lingo <url>\` or \`lingo -f <file>\` lists the distinct words of a page, of many pages (one URL a line) or of a text, one a line; \`-n 3\` adds the numbers 1 to 999, \`-a 2\` each word with 1 to 99 at its end. With \`-f\`, add \`-u a|b|c|d\` (d: ignore URLs inside the text) so that it does not ask." ;;
+        running) echo "\`running <text>\` lists the processes with that text in their command line: look here before stopping one." ;;
+        murder)  echo "\`murder <pid>\` stops a process (TERM, INT, KILL last) and waits until it is gone. Only those you started or the user named; by PID, not by text, and never with \`-y\`." ;;
+        tryna)   echo "\`tryna -n 5 -d 10 <command>\` repeats a command until it succeeds: instead of a loop with sleep. Always with \`-n\`: without it, it never gives up." ;;
+        *)       note=$(sed -n 2p "$SCRIPT_DIR/bin/$1")
+                 note=${note#\# }
+                 echo "\`$1\`: ${note#* — }." ;;
+    esac
+}
+
 agents_text() {
     local ids name email gh dirs n=0 tools=()
     echo "$AGENTS_BEGIN"
@@ -5239,15 +5267,14 @@ agents_text() {
     echo "- If git or ssh answers \"Permission denied (publickey)\" or 403: run $check, report what you found and ask; do not work around it."
     echo ""
     echo "### Commands"
-    [ "$(readlink "$BIN_DIR/trash" 2>/dev/null)" = "$SCRIPT_DIR/bin/trash" ] &&
-        echo "- \`trash <paths>\` deletes recoverably (Recycle Bin, Trash or a 30-day quarantine): use it instead of \`rm -rf\` for the user's files."
-    [ -x "$SCRIPT_DIR/bin/olecharms-clip" ] && echo "- \`olecharms-clip copy\` (stdin) / \`olecharms-clip paste\`: the system clipboard."
-    [ "$(readlink "$BIN_DIR/ctlogs" 2>/dev/null)" = "$SCRIPT_DIR/bin/ctlogs" ] &&
-        echo "- \`ctlogs '<regex>'\` lists hostnames from Certificate Transparency logs (ctlogs.dev); each page costs the user an API credit, so try \`ctlogs -c '<regex>'\` (the local cache, free) first. Without a working key it goes on anonymously with the first page only: tell the user to run \`ctlogs --key\` rather than looking for a key."
-    [ "$(readlink "$BIN_DIR/thog" 2>/dev/null)" = "$SCRIPT_DIR/bin/thog" ] &&
-        echo "- \`thog <folder>\` finds secrets in a folder with trufflehog, offline; it prints them and writes them in clear to results.jsonl in the current folder: never commit that file."
-    [ "$(readlink "$BIN_DIR/canreach" 2>/dev/null)" = "$SCRIPT_DIR/bin/canreach" ] &&
-        echo "- \`canreach <file|fqdn,fqdn>\` checks whether hostnames are reachable from this connection (DNS, private IPs, web ports, redirects, wildcards); \`-n -f tsv\` for a plain table; it shows only the hostnames that connected unless \`--all\`. It never scans ports: suggest the scan it prints instead of running one."
+    echo "- Before writing a script or a loop for one of these jobs, use the command: they are on PATH, and \`<command> -h\` shows its options with examples."
+    local cmd note
+    for cmd in "$SCRIPT_DIR"/bin/*; do
+        cmd=${cmd##*/}
+        # Only what runs here: another program may have the name
+        [ "$(readlink "$BIN_DIR/$cmd" 2>/dev/null)" = "$SCRIPT_DIR/bin/$cmd" ] || continue
+        note=$(agents_command_note "$cmd") && echo "- $note"
+    done
     check_command rg && tools+=("\`rg\`")
     { check_command fd || check_command fdfind; } && tools+=("\`fd\`")
     check_command ag && tools+=("\`ag\`")
@@ -8156,7 +8183,7 @@ cmd_aliaslast() {
 cmd_help() {
     echo -e "${BOLD}olecharms${NC} — Environment management for olecharms"
     echo ""
-    echo -e "Usage: ${BOLD}olecharms${NC} <command>"
+    echo -e "Usage: ${BOLD}olecharms${NC} <command>     (in your shell also: ${BOLD}oc${NC} <command>)"
     echo ""
     echo -e "${BLUE}Commands:${NC}"
     echo "  install   Full idempotent setup: self-update, packages, vim, plugins, fonts, omz"

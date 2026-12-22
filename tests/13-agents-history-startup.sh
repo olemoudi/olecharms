@@ -38,6 +38,14 @@ chk "no GitHub user given: none claimed"    bash -c '! grep -q "GitHub user" "$1
 chk "says how to run as one, and what not"  bash -c 'grep -q "ssk run <name> -- git push" "$1" && grep -q "Do not run .ssk <name>. on its own" "$1" && grep -q "Never read, print or copy private keys" "$1"' _ "$CR"
 chk "mentions trash (it is linked)"         grep -q '`trash <paths>`' "$CR"
 chk "lists only commands installed here"    bash -c 'command -v jq >/dev/null && exit 0; ! grep -q "\`jq\`" "$1"' _ "$CR"
+miss=$(for c in "$R"/bin/*; do c=${c##*/}; case $c in scratch|timer|unquarantine) continue ;; esac; grep -q "^- \`$c[ \`]\|\`$c " "$CR" || echo "$c"; done)
+chk "every command of bin/ is told, or left out on purpose ($miss)" test -z "$miss"
+chk "says -h shows examples, first"         bash -c 'grep -A1 "^### Commands" "$1" | grep -q "<command> -h"' _ "$CR"
+chk "not those for people"                  bash -c '! grep -q "\`scratch\|\`timer" "$1"' _ "$CR"
+printf '#!/bin/sh\n# zznew — does something new\n' > "$R/bin/zznew"; chmod +x "$R/bin/zznew"
+lib 'install_bin_links; agents_refresh' >/dev/null
+chk "a new command appears by itself"       grep -qxF -- '- `zznew`: does something new.' "$CR"
+rm -f "$R/bin/zznew" "$H/.local/bin/zznew"; lib 'agents_refresh' >/dev/null
 h1=$(cksum < "$CX"); out=$(lib 'agents_refresh')
 chk "second refresh: no change, silent"     bash -c '[ "$(cksum < "$1")" = "$2" ] && [ -z "$3" ]' _ "$CX" "$h1" "$out"
 bash "$R/bin/ssk" set work email changed@corp.example >/dev/null

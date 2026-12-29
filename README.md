@@ -56,6 +56,7 @@ ssk run personal -- git push   # one command as another identity, nothing global
 wt feature-x            # a git worktree per task or agent; wt rm feature-x
 pwd | copy              # the clipboard, the same on Linux, macOS, WSL and over SSH
 ctlogs 'jira.*example\.com' # hostnames in Certificate Transparency logs (asks for an API key once)
+ctlogs '^vpn' 'jira|wiki' example.com   # those that match any of the regexes (Python's re)
 ctlogs -c 'jira'        # the same, from what earlier searches cached: no credits
 unquarantine ~/bin      # macOS: let the programs you downloaded into ~/bin run (or: unquarantine FILE)
 thog ~/work/project     # secrets in a folder (trufflehog, offline, noise filtered); also in results.jsonl

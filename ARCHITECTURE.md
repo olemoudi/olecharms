@@ -29,7 +29,8 @@ olecharms/
 │   ├── running / murder       #   Find processes; stop them politely, KILL last
 │   ├── tryna / timer          #   Retry until success; countdown with a notification
 │   ├── jsonformat / url / line / scratch
-│   ├── ctlogs                 #   Hostnames in Certificate Transparency logs by regex (api.ctlogs.dev),
+│   ├── ctlogs                 #   Hostnames in Certificate Transparency logs by regex (api.ctlogs.dev):
+│                              #     [REGEX...] DOMAIN, any of them matches (python3's re);
 │                              #     cached in ~/.cache/ctlogs (-c: cache only); anonymous when the key fails;
 │                              #     curl -q (never ~/.curlrc); a page failing after others: kept,
 │                              #     cached partial, exit 3; a cursor that does not move: stops;

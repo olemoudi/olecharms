@@ -1,14 +1,15 @@
 #!/usr/bin/env bash
 # ctlogs — find hostnames in Certificate Transparency logs by regex (ctlogs.dev)
-# Usage: ctlogs [-l] [-a] [-c] [-f] [-n PAGES] [-d DOMAIN] REGEX
+# Usage: ctlogs [-l] [-a] [-c] [-f] [-n PAGES] [REGEX...] DOMAIN
+#        ctlogs [...] REGEX       (the domain is the literal end of REGEX)
 #        ctlogs --key | --usage | --cached
 #
 # ctlogs.dev has no regex search: it lists the hostnames under a domain
-# (/v1/hosts, 100 a page). So ctlogs takes the domain from the literal end of
-# the regex ('jira.*example\.com' → example.com), lists every hostname under it and
-# keeps those the regex matches (jq's test(): Oniguruma, like PCRE; case
-# ignored; not anchored, as in grep). -d names the domain when the regex does
-# not end in one.
+# (/v1/hosts, 100 a page). So ctlogs lists every hostname under the domain and
+# keeps those that any of the regexes matches (Python's re.search: case
+# ignored, not anchored, as in grep); without regexes, all of them. The domain
+# is the last argument, or -d; with a single argument, its literal end
+# ('jira.*example\.com' → example.com).
 #
 # Credits: a search that finds something keeps the domain's whole list in
 # ~/.cache/ctlogs, so -c answers any later regex from it without the API, and
@@ -36,20 +37,24 @@ FRESH_SECONDS=$((3 * 24 * 3600))
 
 usage() {
     cat <<EOF
-Usage: ctlogs [options] REGEX
+Usage: ctlogs [options] [REGEX...] DOMAIN
+       ctlogs [options] REGEX      one that ends in the domain: 'jira.*example\.com'
        ctlogs --key       save a new API key (asked, or read from stdin)
        ctlogs --usage     your plan and the credits left
        ctlogs --cached    the domains in the local cache
 
-Hostnames seen in Certificate Transparency logs that match REGEX.
+Hostnames under DOMAIN seen in Certificate Transparency logs that match any
+REGEX (one OR another); without one, all of them. They are regexes of Python's
+re module, searched anywhere in the hostname, upper and lower case alike.
 
 Options:
-  -d DOMAIN  search under DOMAIN (default: the literal end of REGEX)
+  -d DOMAIN  search under DOMAIN; every argument is then a REGEX
   -l         long: certificates, first and last seen (tab-separated)
   -a         all time since 2013 instead of the last 90 days (Pro Lite plan)
   -n PAGES   stop after PAGES pages of 100 hostnames (default 20; 0 = all)
              Each page costs one credit (free key: 100 an hour, 10,000 a month)
-  -c         the local cache only: every cached domain, or the one -d names
+  -c         the local cache only: DOMAIN, or every cached domain when none is
+             given (a single argument is a REGEX here: name a domain with -d)
   -f         ask the API even when the cache is less than 3 days old
   --no-save  do not keep this search in the cache
 
@@ -68,7 +73,8 @@ Get one at $DASHBOARD
 Examples:
   ctlogs 'jira.*example\.com'      jira.example.com, jira.pre.example.com, *.jira.example.com ...
   ctlogs example.com           everything under a domain (up to 20 pages)
-  ctlogs -d example.com '^(vpn|sso)\d*\.'      the domain apart from the regex
+  ctlogs '^vpn\d*\.' 'jira|wiki' example.com    those that match one regex or the other
+  ctlogs -d example.com '^(vpn|sso)\d*\.'      the same with -d
   ctlogs -c 'jira'             every cached domain, no API call, no credits
   ctlogs -n 1 example.com      one page only: one credit
   ctlogs -l example.com | sort -k2 -rn | head     those with most certificates
@@ -80,7 +86,7 @@ EOF
 die() { echo "ctlogs: $*" >&2; exit 1; }
 note() { echo "ctlogs: $*" >&2; }
 
-for c in curl jq; do
+for c in curl jq python3; do
     command -v "$c" >/dev/null 2>&1 || die "needs $c"
 done
 
@@ -314,13 +320,42 @@ cache_find() {
     return 1
 }
 
-# Hostname rows on stdin that match the regex (and lie under $UNDER when
-# set): the host, or the row with -l
+# Hostname rows on stdin that match any of the regexes, or all without one
+# (and lie under $UNDER when set): the host, or the row with -l
 filter_rows() {
-    jq -Rr --arg re "$re" --argjson long "$long" --arg under "${UNDER:-}" '
-        select(length > 0 and (startswith("#") | not)) | split("\t") |
-        select($under == "" or (.[0] | ascii_downcase | ltrimstr("*.") | . == $under or endswith("." + $under))) |
-        select(.[0] | test($re; "i")) | if $long == 1 then join("\t") else .[0] end'
+    python3 -I -c '
+import re, sys
+long, under = sys.argv[1] == "1", sys.argv[2]
+regexes = [re.compile(r, re.I) for r in sys.argv[3:]]
+for f in (sys.stdin, sys.stdout):
+    f.reconfigure(encoding="utf-8", errors="surrogateescape")
+for row in sys.stdin:
+    row = row.rstrip("\n")
+    if not row or row.startswith("#"):
+        continue
+    host = row.split("\t")[0]
+    if under:
+        h = host.lower()
+        h = h[2:] if h.startswith("*.") else h
+        if h != under and not h.endswith("." + under):
+            continue
+    if not regexes or any(r.search(host) for r in regexes):
+        print(row if long else host)
+' "$long" "${UNDER:-}" ${regexes[@]+"${regexes[@]}"}
+}
+
+# The regexes must compile before any credit is spent. Python only warns about
+# some that it reads in another way than meant ([[:alpha:]]): refused too.
+check_regexes() {
+    python3 -I -c '
+import re, sys, warnings
+warnings.simplefilter("error")
+for r in sys.argv[1:]:
+    try:
+        re.compile(r, re.I)
+    except (re.error, Warning, OverflowError, RecursionError) as e:
+        sys.exit("ctlogs: not a valid regex (Python re): %s (%s)" % (r, e))
+' ${regexes[@]+"${regexes[@]}"} || exit 1
 }
 
 # Searches the cache files given; prints what matches, says where it came from
@@ -379,17 +414,27 @@ while [ $# -gt 0 ]; do
         *)         args+=("$1"); shift ;;
     esac
 done
-[ ${#args[@]} -eq 1 ] || { usage >&2; exit 2; }
-re=${args[0]}
+[ ${#args[@]} -gt 0 ] || [ -n "$domain" ] || { usage >&2; exit 2; }
 [[ "$pages" =~ ^[0-9]+$ ]] || die "-n wants a number of pages"
-
-# The regex must compile in jq (Oniguruma) before any credit is spent
-jq -n --arg re "$re" '"" | test($re; "i")' >/dev/null 2>&1 || die "not a valid regex: $re"
 
 if [ "$history" = 1 ]; then cwin=all window="since 2013"; else cwin=recent window="last 90 days"; fi
 
 valid_domain() { [[ "$1" == *.* ]] && [[ "$1" =~ ^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$ ]]; }
 norm_domain() { local d=${1#\*.}; printf '%s' "$d" | tr 'A-Z' 'a-z'; }
+
+# Several arguments and no -d: the last one is the domain. With -c it may be
+# one more regex, for every cached domain.
+regexes=(${args[@]+"${args[@]}"})
+if [ -z "$domain" ] && [ ${#args[@]} -gt 1 ]; then
+    last=${args[${#args[@]}-1]}
+    if valid_domain "$(norm_domain "$last")"; then
+        domain=$last
+        regexes=("${args[@]:0:${#args[@]}-1}")
+    elif [ "$cache_only" = 0 ]; then
+        die "the last argument is not a domain: '$last'; put it after the regexes, or name it with -d DOMAIN"
+    fi
+fi
+check_regexes
 
 # ─── the cache only (-c) ────────────────────────────────────────────────────
 if [ "$cache_only" = 1 ]; then
@@ -408,9 +453,9 @@ if [ "$cache_only" = 1 ]; then
     exit
 fi
 
-[ -n "$domain" ] || domain=$(domain_from_regex "$re")
+[ -n "$domain" ] || domain=$(domain_from_regex "${args[0]}")
 domain=$(norm_domain "$domain")
-valid_domain "$domain" || die "cannot tell which domain to search from '$re'; name it with -d DOMAIN"
+valid_domain "$domain" || die "cannot tell which domain to search from '${args[0]:-}'; name it with -d DOMAIN"
 
 # ─── a recent search of the same domain: ask before spending credits ───────
 if [ "$force" = 0 ] && cf=$(cache_find "$domain" "$cwin") &&
@@ -431,7 +476,11 @@ load_key
 
 # ─── search ─────────────────────────────────────────────────────────────────
 if [ "$history" = 1 ]; then path=/v1/hosts-history/$domain; else path=/v1/hosts/$domain; fi
-[ -t 2 ] && note "hostnames under $domain ($window) matching $re"
+if [ -t 2 ]; then
+    matching=""
+    for r in ${regexes[@]+"${regexes[@]}"}; do matching="$matching${matching:+ or }$r"; done
+    note "hostnames under $domain ($window)${matching:+ matching $matching}"
+fi
 
 # A refused key or one out of credits: on without it, once
 drop_key() {

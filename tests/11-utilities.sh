@@ -376,6 +376,16 @@ out=$(for i in 1 2 3 4 5 6 7 8; do "$L/ctlogs" -f -d example.com '^web' >/dev/nu
 chk "runs at the same time: each its own temporary file" bash -c '! grep -q "could not write" <<< "$1" && grep -q "complete=yes" "$2" && [ "$(grep -vc "^#" "$2")" = 6 ]' _ "$out" "$C"
 out=$("$L/ctlogs" 'jira.*' 2>&1)
 chk "no domain in the regex: asks for -d"   grep -q "name it with -d" <<< "$out"
+out=$("$L/ctlogs" '^web\.' '^(?P<w>wiki)\.' example.com </dev/null 2>/dev/null)
+chk "several regexes, then the domain: any matches" test "$out" = "web.example.com
+wiki.example.com"
+chk "the same with -d"                      test "$("$L/ctlogs" -d example.com '^web\.' '^wiki\.' </dev/null 2>/dev/null)" = "$out"
+chk "-c, several regexes, every cached domain" test "$("$L/ctlogs" -c '^web\.' '^wiki\.' 2>/dev/null)" = "$out"
+chk "-c, regexes and the domain"            test "$("$L/ctlogs" -c '^web\.' '^wiki\.' example.com 2>/dev/null)" = "$out"
+chk "no regex, the domain alone: all"       test "$("$L/ctlogs" example.com </dev/null 2>/dev/null | wc -l | tr -d ' ')" = 6
+chk "no regex, -d: all"                     test "$("$L/ctlogs" -d example.com </dev/null 2>/dev/null | wc -l | tr -d ' ')" = 6
+n0=$(reqs); out=$("$L/ctlogs" -f 'web' 'wi(ki' example.com 2>&1; "$L/ctlogs" -f '[[:alpha:]]' example.com 2>&1; "$L/ctlogs" -f web 'wiki.*' 2>&1)
+chk "a bad regex, or no domain at the end: an error, no request" bash -c 'grep -q "not a valid regex (Python re): wi(ki" <<< "$1" && grep -qF "(Python re): [[:alpha:]]" <<< "$1" && grep -q "last argument is not a domain" <<< "$1" && [ "$2" = "$(wc -l < "$3" | tr -d " ")" ]' _ "$out" "$n0" "$SB/ctlogs.log"
 echo badkey12345 > "$K"
 out=$("$L/ctlogs" -f 'jira.*example\.com' 2>&1)
 chk "a revoked key: get a new one, anonymous meanwhile" bash -c 'grep -q "account.ctlogs.dev/dashboard" <<< "$1" && grep -q "ctlogs --key" <<< "$1" && grep -qx jira.example.com <<< "$1"' _ "$out"
